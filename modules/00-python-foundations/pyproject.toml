@@ -7,7 +7,9 @@ authors = [
     { name = "Fred Rool", email = "fred.rouleau@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+]
 
 [project.scripts]
 00-python-foundations = "_00_python_foundations:main"
