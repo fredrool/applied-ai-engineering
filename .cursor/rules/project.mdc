@@ -1,0 +1,15 @@
+---
+description: Applied AI Engineering project rules
+alwaysApply: true
+---
+
+Follow the instructions defined in the root AGENTS.md.
+
+Before making changes:
+- Identify the active module.
+- Check its completion status.
+- Never modify a completed module without explicit permission.
+- Keep module dependencies and environments independent.
+- Do not implement future modules unless requested.
+
+Use English for code, comments, and documentation.

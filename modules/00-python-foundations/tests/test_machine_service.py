@@ -1,3 +1,6 @@
+import pytest
+
+from _00_python_foundations.exceptions import MachineNotFoundError
 from _00_python_foundations.machine import MachineStatus
 from _00_python_foundations.machine_service import MachineService
 
@@ -29,3 +32,20 @@ def test_get_operational_machines(
         "CV-102",
         "MX-301",
     }
+
+
+def test_require_existing_machine(
+    service: MachineService,
+) -> None:
+    machine = service.require_machine("CV-102")
+
+    assert machine.id == "CV-102"
+
+
+def test_require_unknown_machine(
+    service: MachineService,
+) -> None:
+    with pytest.raises(MachineNotFoundError) as exc_info:
+        service.require_machine("UNKNOWN")
+
+    assert exc_info.value.machine_id == "UNKNOWN"
