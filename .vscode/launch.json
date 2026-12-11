@@ -1,0 +1,22 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Current File",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Module 00: Async Demo",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "_00_python_foundations.async_demo",
+            "cwd": "${workspaceFolder}/modules/00-python-foundations",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

@@ -1,0 +1,72 @@
+{
+    "version": "2.0.0",
+    "options": {
+        "cwd": "${workspaceFolder}"
+    },
+    "tasks": [
+        {
+            "label": "Python: Run Tests",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "test", "${file}"
+            ],
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Python: Ruff Check",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "lint", "${file}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Python: Ruff Format Check",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "format-check", "${file}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Python: Ruff Format (Write Files)",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "format", "${file}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Python: Pyright",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "typecheck", "${file}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Python: Validate Module",
+            "type": "process",
+            "command": "uv",
+            "args": [
+                "run", "--no-project", "--python", "3.12", "python", "-I", "-B",
+                "${workspaceFolder}/scripts/module_runner.py", "validate", "${file}"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}
