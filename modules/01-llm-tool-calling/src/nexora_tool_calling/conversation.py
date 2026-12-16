@@ -17,9 +17,11 @@ class Conversation:
     def add_assistant_message(self, message: Message) -> None:
         self._messages.append(message)
 
-    def discard_pending_user_message(self) -> None:
-        if self._messages and self._messages[-1]["role"] == "user":
-            self._messages.pop()
+    def add_tool_results(self, results: list[dict[str, Any]]) -> None:
+        self._messages.append({"role": "user", "content": results})
+
+    def append_turn(self, turn: "Conversation") -> None:
+        self._messages.extend(turn.messages)
 
     def reset(self) -> None:
         self._messages.clear()

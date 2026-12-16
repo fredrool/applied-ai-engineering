@@ -62,7 +62,7 @@ def test_multi_turn_session(
 
 
 @pytest.mark.parametrize("request_count", [1, 2])
-def test_tool_requests_preserve_completed_turns(
+def test_cli_displays_tool_execution_and_totals(
     request_count: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
     requests = [
@@ -86,7 +86,7 @@ def test_tool_requests_preserve_completed_turns(
         "usage": {"inputTokens": 42, "outputTokens": 20},
         "metrics": {"latencyMs": 350},
     }
-    inputs = ["What is downtime?", "Check CNC-001.", "Give an example.", "/exit"]
+    inputs = ["What is downtime?", "Check CNC-001.", "/exit"]
     with (
         patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client,
         patch("builtins.input", side_effect=inputs),
@@ -96,16 +96,13 @@ def test_tool_requests_preserve_completed_turns(
         main()
 
     assert converse.call_count == 3
-    assert converse.call_args.kwargs["messages"] == [
-        {"role": "user", "content": [{"text": "What is downtime?"}]},
-        answer,
-        {"role": "user", "content": [{"text": "Give an example."}]},
-    ]
     output = capsys.readouterr().out
-    assert output.count("Tool request (not executed)") == request_count
+    assert output.count("Tool request") == output.count("Tool result") == request_count
+    assert '"status": "RUNNING"' in output
+    assert output.count("Downtime is time out of service.") == 2
     for request in requests:
         assert json.dumps(request, indent=2) in output
-    assert "Input tokens: 42 | Output tokens: 20 | Latency: 350 ms" in output
+    assert "Input tokens: 52 | Output tokens: 28 | Latency: 450 ms | Invocations: 2" in output
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])

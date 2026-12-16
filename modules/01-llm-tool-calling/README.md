@@ -4,10 +4,9 @@
 
 ## Objective
 
-Phase 5 shows how a model requests manufacturing data through Boto3's
-synchronous Bedrock Runtime `converse` method. The assistant answers general
-questions directly. For machine questions, the CLI displays the model's
-requested tools and arguments. It never executes them or reads the repository.
+Phase 6 connects Boto3's synchronous Bedrock Runtime `converse` method to
+three read-only Python tools. The model can answer general questions directly
+or request records from the simulated Nexora machine repository.
 
 ## Tool definitions
 
@@ -22,8 +21,26 @@ to request tools. Each input is a JSON object with no additional properties.
 | `get_machines_by_status` | `status` (string) | All machines with the specified status |
 
 The status enum comes from `MachineStatus` and accepts `RUNNING`, `IDLE`,
-`MAINTENANCE`, or `FAULT`. The schemas describe expected inputs. Model-generated
-arguments still need validation before any future execution.
+`MAINTENANCE`, or `FAULT`. The schemas describe expected inputs to the model.
+`tools/registry.py` independently checks the tool name against an explicit
+mapping and uses Pydantic's `validate_call` to validate arguments before
+running the handler. Extra arguments, invalid statuses, and blank IDs fail
+validation. Handlers serialize records with `model_dump(mode="json")`.
+
+## Synchronous execution loop
+
+1. `agent.py` stages the user question and calls Bedrock with the full history,
+   system prompt, and tool configuration.
+2. On `tool_use`, the agent keeps the complete assistant message and runs
+   every requested tool sequentially, in content block order.
+3. Each `toolResult` carries the original `toolUseId`, a status, and JSON data.
+   An unknown machine, unknown tool, or invalid input produces an error result
+   for that request. Other requests in the same batch can still succeed.
+4. The agent groups the results into one user-role message and calls Bedrock
+   again. The model can request another round or finish with `end_turn`.
+5. Only a completed turn is added to the session. An unexpected stop reason,
+   an API failure, or reaching 10 invocations without a final answer leaves
+   the previous conversation intact. A final answer on call 10 is accepted.
 
 ## Machine repository
 
@@ -98,7 +115,7 @@ ID must be nonempty. The output token limit must be a positive integer.
 
 ## Run the application
 
-Each question sends a live Bedrock request and may incur AWS charges.
+Each question can make up to 10 live Bedrock calls and may incur AWS charges.
 Use fictional examples and keep confidential data out of the conversation.
 
 ```powershell
@@ -118,18 +135,34 @@ Which machines are in maintenance?
 /exit
 ```
 
-When Bedrock returns `stopReason="tool_use"`, the CLI prints each `toolUse`
-block as JSON. For example, the first machine question might produce the
-following request. The ID varies by invocation.
+The CLI prints each request and its execution result before the final answer.
+For example, the first machine question might produce this pair. The ID
+varies by invocation.
 
 ```text
-Tool request (not executed)
+Tool request
 {
   "toolUseId": "example-1",
   "name": "get_machine_status",
   "input": {
     "machine_id": "CNC-001"
   }
+}
+Tool result
+{
+  "toolUseId": "example-1",
+  "status": "success",
+  "content": [
+    {
+      "json": {
+        "machine_id": "CNC-001",
+        "machine_type": "CNC Milling",
+        "status": "RUNNING",
+        "temperature_celsius": 52.0,
+        "vibration_mm_s": 1.2
+      }
+    }
+  ]
 }
 ```
 
@@ -140,14 +173,14 @@ the system prompt. Use `/exit`, Ctrl+C, or end-of-input to close the session.
 
 Each request sends the system prompt separately in `system` and the entire
 ordered conversation in `messages`, including the latest user question.
-For normal answers, the application stores the complete `output.message` and
-prints its text blocks. A tool request would require a matching `toolResult`
-before the conversation could continue. Since this phase produces no results,
-the CLI discards the pending user message and skips storing the assistant's
-request. The next question continues from the last completed turn.
+Completed turns include all native assistant content blocks and tool results.
+Follow-up questions can refer to those records until the session ends or
+you use `/reset`.
 
-After each invocation the CLI shows input and output token counts from `usage`
-and the service-reported latency in milliseconds from `metrics.latencyMs`.
+After each turn the CLI shows attempted invocations, total input and output
+tokens, and the sum of Bedrock's reported latencies (`metrics.latencyMs`).
+Only received responses contribute tokens and latency. Local tool execution
+time is excluded.
 Input token counts can grow as the history grows. The application never saves
 history to disk, summarizes it, or truncates it. Use `/reset` to start fresh
 if the conversation approaches the model's context limit.
