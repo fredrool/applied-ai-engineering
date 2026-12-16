@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Nexora Manufacturing — LLM & Tool Calling")
+"""Nexora Manufacturing LLM and tool calling module."""

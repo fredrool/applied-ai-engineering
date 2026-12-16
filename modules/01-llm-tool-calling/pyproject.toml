@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [project.scripts]
-01-llm-tool-calling = "nexora_tool_calling:main"
+01-llm-tool-calling = "nexora_tool_calling.main:main"
 
 [tool.uv.build-backend]
 module-name = "nexora_tool_calling"
