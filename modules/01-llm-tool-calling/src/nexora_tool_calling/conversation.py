@@ -17,5 +17,9 @@ class Conversation:
     def add_assistant_message(self, message: Message) -> None:
         self._messages.append(message)
 
+    def discard_pending_user_message(self) -> None:
+        if self._messages and self._messages[-1]["role"] == "user":
+            self._messages.pop()
+
     def reset(self) -> None:
         self._messages.clear()

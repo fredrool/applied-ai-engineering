@@ -4,12 +4,26 @@
 
 ## Objective
 
-Phase 4 adds a fictional machine dataset for future tools. The interactive
-assistant still has no access to the repository. It uses
-Boto3's synchronous Bedrock Runtime `converse` method. The system prompt in
-`prompts.py` asks the model to give concise, practical answers in the user's
-language and acknowledge missing information. The assistant has no tools or
-live machine data. Treat its answers as guidance, not verified equipment status.
+Phase 5 shows how a model requests manufacturing data through Boto3's
+synchronous Bedrock Runtime `converse` method. The assistant answers general
+questions directly. For machine questions, the CLI displays the model's
+requested tools and arguments. It never executes them or reads the repository.
+
+## Tool definitions
+
+`tools/definitions.py` supplies the three specifications in `toolConfig.tools`.
+Automatic selection (`toolChoice={"auto": {}}`) lets the model decide whether
+to request tools. Each input is a JSON object with no additional properties.
+
+| Tool | Required input | Purpose |
+| --- | --- | --- |
+| `get_machine_status` | `machine_id` (string) | Status and sensor readings for one machine |
+| `list_machines` | None, send `{}` | Status and sensor readings for every machine |
+| `get_machines_by_status` | `status` (string) | All machines with the specified status |
+
+The status enum comes from `MachineStatus` and accepts `RUNNING`, `IDLE`,
+`MAINTENANCE`, or `FAULT`. The schemas describe expected inputs. Model-generated
+arguments still need validation before any future execution.
 
 ## Machine repository
 
@@ -91,16 +105,32 @@ Use fictional examples and keep confidential data out of the conversation.
 uv run --locked 01-llm-tool-calling
 ```
 
-Try entering these lines one at a time. The second question refers to the
-first. After the reset, the assistant should acknowledge that it cannot
-verify the machine's current status.
+Try these lines one at a time. The first two demonstrate a normal conversation.
+After the reset, each question targets a different tool.
 
 ```text
 What is predictive maintenance?
 How could we apply it to a conveyor belt?
 /reset
-Is conveyor CV-102 running right now?
+What is the status of CNC-001?
+List all machines and their readings.
+Which machines are in maintenance?
 /exit
+```
+
+When Bedrock returns `stopReason="tool_use"`, the CLI prints each `toolUse`
+block as JSON. For example, the first machine question might produce the
+following request. The ID varies by invocation.
+
+```text
+Tool request (not executed)
+{
+  "toolUseId": "example-1",
+  "name": "get_machine_status",
+  "input": {
+    "machine_id": "CNC-001"
+  }
+}
 ```
 
 Empty lines are ignored. Use `/reset` to clear the local history while keeping
@@ -110,10 +140,13 @@ the system prompt. Use `/exit`, Ctrl+C, or end-of-input to close the session.
 
 Each request sends the system prompt separately in `system` and the entire
 ordered conversation in `messages`, including the latest user question.
-The application appends the complete `output.message` to memory so all native
-content blocks are available on the next turn. Only text blocks are printed.
+For normal answers, the application stores the complete `output.message` and
+prints its text blocks. A tool request would require a matching `toolResult`
+before the conversation could continue. Since this phase produces no results,
+the CLI discards the pending user message and skips storing the assistant's
+request. The next question continues from the last completed turn.
 
-After each answer the CLI shows input and output token counts from `usage`
+After each invocation the CLI shows input and output token counts from `usage`
 and the service-reported latency in milliseconds from `metrics.latencyMs`.
 Input token counts can grow as the history grows. The application never saves
 history to disk, summarizes it, or truncates it. Use `/reset` to start fresh

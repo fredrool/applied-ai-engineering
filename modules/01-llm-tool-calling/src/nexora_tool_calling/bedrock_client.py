@@ -11,10 +11,18 @@ class BedrockClient:
         self.config = config
         self.client = boto3.client("bedrock-runtime", region_name=config.region)
 
-    def converse(self, messages: list[Message], system_prompt: str) -> dict[str, Any]:
-        return self.client.converse(
-            modelId=self.config.model_id,
-            system=[{"text": system_prompt}],
-            messages=messages,
-            inferenceConfig={"maxTokens": self.config.max_tokens},
-        )
+    def converse(
+        self,
+        messages: list[Message],
+        system_prompt: str,
+        tool_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        request: dict[str, Any] = {
+            "modelId": self.config.model_id,
+            "system": [{"text": system_prompt}],
+            "messages": messages,
+            "inferenceConfig": {"maxTokens": self.config.max_tokens},
+        }
+        if tool_config is not None:
+            request["toolConfig"] = tool_config
+        return self.client.converse(**request)
