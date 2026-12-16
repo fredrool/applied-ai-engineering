@@ -4,11 +4,44 @@
 
 ## Objective
 
-Phase 3 introduces an interactive manufacturing operations assistant using
+Phase 4 adds a fictional machine dataset for future tools. The interactive
+assistant still has no access to the repository. It uses
 Boto3's synchronous Bedrock Runtime `converse` method. The system prompt in
 `prompts.py` asks the model to give concise, practical answers in the user's
 language and acknowledge missing information. The assistant has no tools or
 live machine data. Treat its answers as guidance, not verified equipment status.
+
+## Machine repository
+
+`domain/machine.py` defines an immutable Pydantic model. IDs and machine types
+must contain non-whitespace text. Readings must be finite, temperatures must
+be at least −273.15 °C, and vibration must be nonnegative.
+
+`repositories/machine_repository.py` stores five fictional snapshots in memory.
+`list_all()` returns a fresh list in the order shown below.
+
+| Machine ID | Machine type | Status | Temperature (°C) | Vibration (mm/s) |
+| --- | --- | --- | ---: | ---: |
+| CNC-001 | CNC Milling | RUNNING | 52 | 1.2 |
+| CNC-002 | CNC Milling | MAINTENANCE | 24 | 0.0 |
+| CNC-003 | CNC Lathe | FAULT | 87 | 8.4 |
+| ROB-001 | Robotic Arm | RUNNING | 41 | 0.8 |
+| PKG-001 | Packaging | IDLE | 28 | 0.0 |
+
+After setup, try a case-insensitive lookup in a Python session started with
+`uv run --locked python`. This example runs locally without AWS credentials.
+
+```python
+from nexora_tool_calling.repositories.machine_repository import MachineRepository
+
+repository = MachineRepository()
+machine = repository.get_by_id("cnc-003")
+if machine is not None:
+    print(machine.machine_id, machine.status)  # CNC-003 FAULT
+
+assert repository.get_by_id("UNKNOWN") is None
+assert len(repository.list_all()) == 5
+```
 
 ## Setup
 

@@ -1,0 +1,1 @@
+"""Nexora manufacturing domain models."""
