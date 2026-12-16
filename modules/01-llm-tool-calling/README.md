@@ -1,19 +1,14 @@
 # Module 01 — LLM & Tool Calling
 
+[Explore the 10 phases and their learning objectives](PHASES.md)
+
 ## Objective
 
-Phase 2 sends one synchronous user message through Boto3's Amazon Bedrock
-Runtime `converse` method.
-
-> What is predictive maintenance in a manufacturing environment?
-
-The application prints the generated text followed by the full Boto3 response
-as formatted JSON. Compare `output.message.content` with the printed answer,
-then inspect `usage` and `stopReason`. The response includes request metadata,
-so review it before sharing logs.
-
-Machine status queries are planned for a later phase. This invocation uses
-no system prompt, conversation history, or tools.
+Phase 3 introduces an interactive manufacturing operations assistant using
+Boto3's synchronous Bedrock Runtime `converse` method. The system prompt in
+`prompts.py` asks the model to give concise, practical answers in the user's
+language and acknowledge missing information. The assistant has no tools or
+live machine data. Treat its answers as guidance, not verified equipment status.
 
 ## Setup
 
@@ -56,11 +51,40 @@ ID must be nonempty. The output token limit must be a positive integer.
 
 ## Run the application
 
-This command makes a live Bedrock request and may incur AWS charges.
+Each question sends a live Bedrock request and may incur AWS charges.
+Use fictional examples and keep confidential data out of the conversation.
 
 ```powershell
 uv run --locked 01-llm-tool-calling
 ```
+
+Try entering these lines one at a time. The second question refers to the
+first. After the reset, the assistant should acknowledge that it cannot
+verify the machine's current status.
+
+```text
+What is predictive maintenance?
+How could we apply it to a conveyor belt?
+/reset
+Is conveyor CV-102 running right now?
+/exit
+```
+
+Empty lines are ignored. Use `/reset` to clear the local history while keeping
+the system prompt. Use `/exit`, Ctrl+C, or end-of-input to close the session.
+
+## How conversation history works
+
+Each request sends the system prompt separately in `system` and the entire
+ordered conversation in `messages`, including the latest user question.
+The application appends the complete `output.message` to memory so all native
+content blocks are available on the next turn. Only text blocks are printed.
+
+After each answer the CLI shows input and output token counts from `usage`
+and the service-reported latency in milliseconds from `metrics.latencyMs`.
+Input token counts can grow as the history grows. The application never saves
+history to disk, summarizes it, or truncates it. Use `/reset` to start fresh
+if the conversation approaches the model's context limit.
 
 ## Code quality and tests
 

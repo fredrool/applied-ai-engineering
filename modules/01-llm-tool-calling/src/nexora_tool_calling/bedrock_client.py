@@ -3,12 +3,18 @@ from typing import Any
 import boto3
 
 from nexora_tool_calling.config import BedrockConfig
+from nexora_tool_calling.conversation import Message
 
 
-def converse(message: str, config: BedrockConfig) -> dict[str, Any]:
-    client = boto3.client("bedrock-runtime", region_name=config.region)
-    return client.converse(
-        modelId=config.model_id,
-        messages=[{"role": "user", "content": [{"text": message}]}],
-        inferenceConfig={"maxTokens": config.max_tokens},
-    )
+class BedrockClient:
+    def __init__(self, config: BedrockConfig) -> None:
+        self.config = config
+        self.client = boto3.client("bedrock-runtime", region_name=config.region)
+
+    def converse(self, messages: list[Message], system_prompt: str) -> dict[str, Any]:
+        return self.client.converse(
+            modelId=self.config.model_id,
+            system=[{"text": system_prompt}],
+            messages=messages,
+            inferenceConfig={"maxTokens": self.config.max_tokens},
+        )

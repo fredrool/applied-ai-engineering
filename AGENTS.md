@@ -39,4 +39,3 @@ Read these documents when relevant:
 - Explain significant architectural decisions and trade-offs.
 - Do not implement future modules without authorization.
 - Use English for code and documentation.
-- Respond in French by default.

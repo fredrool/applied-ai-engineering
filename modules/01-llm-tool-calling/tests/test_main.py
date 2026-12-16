@@ -1,37 +1,72 @@
-import json
 from unittest.mock import patch
 
 import pytest
 
 from nexora_tool_calling.config import load_config
 from nexora_tool_calling.main import main
+from nexora_tool_calling.prompts import SYSTEM_PROMPT
 
 
-def test_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_multi_turn_session(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setenv("BEDROCK_MODEL_ID", "test-model")
     monkeypatch.setenv("BEDROCK_MAX_TOKENS", "128")
-    answer = "Predictive maintenance uses sensor data to anticipate failures."
-    response = {
-        "output": {"message": {"role": "assistant", "content": [{"text": answer}]}},
-        "stopReason": "end_turn",
-        "usage": {"inputTokens": 15, "outputTokens": 12, "totalTokens": 27},
+    assistant = {
+        "role": "assistant",
+        "content": [
+            {"text": "No live data."},
+            {"reasoningContent": {"redactedContent": b"opaque"}},
+            {"text": "Check the dashboard."},
+        ],
     }
-    with patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client:
+    response = {
+        "output": {"message": assistant},
+        "usage": {"inputTokens": 15, "outputTokens": 12},
+        "metrics": {"latencyMs": 320},
+    }
+    inputs = ["  ", "Status?", "Which dashboard?", "/reset", "What is downtime?", "/exit"]
+    with (
+        patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client,
+        patch("builtins.input", side_effect=inputs),
+    ):
         client = create_client.return_value
         client.converse.return_value = response
         main()
 
     create_client.assert_called_once_with("bedrock-runtime", region_name="us-west-2")
-    question = "What is predictive maintenance in a manufacturing environment?"
-    client.converse.assert_called_once_with(
-        modelId="test-model",
-        messages=[{"role": "user", "content": [{"text": question}]}],
-        inferenceConfig={"maxTokens": 128},
-    )
-    text, raw = capsys.readouterr().out.split("\n\nRaw Bedrock response\n")
-    assert text == answer
-    assert json.loads(raw) == response
+    calls = client.converse.call_args_list
+    assert len(calls) == 3
+    first = {"role": "user", "content": [{"text": "Status?"}]}
+    follow_up = {"role": "user", "content": [{"text": "Which dashboard?"}]}
+    fresh = {"role": "user", "content": [{"text": "What is downtime?"}]}
+    assert [call.kwargs["messages"] for call in calls] == [
+        [first],
+        [first, assistant, follow_up],
+        [fresh],
+    ]
+    for call in calls:
+        assert call.kwargs["system"] == [{"text": SYSTEM_PROMPT}]
+        assert call.kwargs["modelId"] == "test-model"
+        assert call.kwargs["inferenceConfig"] == {"maxTokens": 128}
+
+    output = capsys.readouterr().out
+    assert output.count("No live data.\nCheck the dashboard.") == 3
+    assert "opaque" not in output
+    assert output.count("Input tokens: 15 | Output tokens: 12 | Latency: 320 ms") == 3
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])
+def test_graceful_exit(interrupt: type[BaseException], capsys: pytest.CaptureFixture[str]) -> None:
+    with (
+        patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client,
+        patch("builtins.input", side_effect=interrupt),
+    ):
+        main()
+
+    create_client.return_value.converse.assert_not_called()
+    assert "Goodbye." in capsys.readouterr().out
 
 
 def test_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
