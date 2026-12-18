@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from botocore.exceptions import ClientError, NoCredentialsError, ReadTimeoutError
 
 from nexora_tool_calling.config import load_config
 from nexora_tool_calling.main import main
@@ -38,7 +39,13 @@ def test_multi_turn_session(
         client.converse.return_value = response
         main()
 
-    create_client.assert_called_once_with("bedrock-runtime", region_name="us-west-2")
+    sdk_config = create_client.call_args.kwargs["config"]
+    create_client.assert_called_once_with(
+        "bedrock-runtime", region_name="us-west-2", config=sdk_config
+    )
+    assert sdk_config.retries == {"mode": "standard", "total_max_attempts": 3}
+    assert sdk_config.connect_timeout == 5
+    assert sdk_config.read_timeout == 60
     calls = client.converse.call_args_list
     assert len(calls) == 3
     first = {"role": "user", "content": [{"text": "Status?"}]}
@@ -115,6 +122,65 @@ def test_graceful_exit(interrupt: type[BaseException], capsys: pytest.CaptureFix
 
     create_client.return_value.converse.assert_not_called()
     assert "Goodbye." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (
+            ClientError(
+                {
+                    "Error": {"Code": "ThrottlingException", "Message": "private detail"},
+                    "ResponseMetadata": {"RetryAttempts": 2, "HTTPStatusCode": 429},
+                },
+                "Converse",
+            ),
+            "throttled",
+        ),
+        (
+            ClientError(
+                {"Error": {"Code": "AccessDeniedException", "Message": "private detail"}},
+                "Converse",
+            ),
+            "access denied",
+        ),
+        (NoCredentialsError(), "credentials"),
+        (ReadTimeoutError(endpoint_url="private detail"), "connection"),
+        ({"stopReason": "end_turn"}, "Missing Bedrock usage"),
+    ],
+)
+def test_cli_recovers_without_retrying(
+    failure: object, expected: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    normal = {
+        "stopReason": "end_turn",
+        "output": {"message": {"role": "assistant", "content": [{"text": "Complete."}]}},
+        "usage": {"inputTokens": 8, "outputTokens": 2},
+        "metrics": {"latencyMs": 40},
+    }
+    with (
+        patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client,
+        patch("builtins.input", side_effect=["First", "Failed", "Next", "/exit"]),
+    ):
+        converse = create_client.return_value.converse
+        converse.side_effect = [normal, failure, normal]
+        main()
+    assert converse.call_count == 3
+    assert converse.call_args.kwargs["messages"] == [
+        {"role": "user", "content": [{"text": "First"}]},
+        normal["output"]["message"],
+        {"role": "user", "content": [{"text": "Next"}]},
+    ]
+    output = capsys.readouterr().out
+    assert output.count("Complete.") == 2
+    assert "Turn failed" in output and expected in output
+    assert "private detail" not in output
+
+
+def test_credentials_failure_at_startup(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch("nexora_tool_calling.bedrock_client.boto3.client", side_effect=NoCredentialsError()):
+        main()
+    assert "Startup failed: Check your AWS profile and credentials" in capsys.readouterr().out
 
 
 def test_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

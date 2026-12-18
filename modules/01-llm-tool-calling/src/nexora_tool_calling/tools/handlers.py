@@ -13,7 +13,7 @@ def get_machine_status(
 ) -> dict[str, Any]:
     machine = _repository.get_by_id(machine_id)
     if machine is None:
-        return {"error": {"code": "unknown_machine", "message": "Machine ID not found."}}
+        return {"error": {"code": "MACHINE_NOT_FOUND", "message": "Machine ID not found."}}
     return machine.model_dump(mode="json")
 
 

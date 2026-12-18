@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,70 @@ class TurnMetrics:
     output_tokens: int = 0
     latency_ms: int = 0
 
+    def record_response(self, response: dict[str, Any]) -> None:
+        try:
+            inputs = response["usage"]["inputTokens"]
+            outputs = response["usage"]["outputTokens"]
+            latency = response["metrics"]["latencyMs"]
+        except (KeyError, TypeError):
+            raise TurnError("Missing Bedrock usage or latency.") from None
+        if any(type(value) is not int or value < 0 for value in (inputs, outputs, latency)):
+            raise TurnError("Invalid Bedrock usage or latency.")
+        self.input_tokens += inputs
+        self.output_tokens += outputs
+        self.latency_ms += latency
+
+
+def _read_message(response: dict[str, Any]) -> tuple[Message, list[dict[str, Any]]]:
+    reason = response.get("stopReason")
+    if reason == "max_tokens":
+        raise TurnError("Bedrock reached max_tokens before completing the answer.")
+    if reason not in ("end_turn", "tool_use"):
+        raise TurnError(f"Unexpected Bedrock stop reason: {reason}")
+
+    output = response.get("output")
+    message = output.get("message") if isinstance(output, dict) else None
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        raise TurnError("Missing or invalid Bedrock assistant message.")
+    content = message.get("content")
+    if not isinstance(content, list) or not content:
+        raise TurnError("Missing or empty Bedrock message content.")
+
+    requests = []
+    seen_ids: set[str] = set()
+    has_text = False
+    for block in content:
+        if not isinstance(block, dict) or len(block) != 1:
+            raise TurnError("Malformed Bedrock content block.")
+        if "text" in block:
+            if not isinstance(block["text"], str):
+                raise TurnError("Invalid Bedrock text block.")
+            has_text |= bool(block["text"].strip())
+        if "toolUse" not in block:
+            continue
+        request = block["toolUse"]
+        if not isinstance(request, dict):
+            raise TurnError("Malformed tool request.")
+        identifier = request.get("toolUseId")
+        name = request.get("name")
+        if (
+            not isinstance(identifier, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}", identifier)
+            or identifier in seen_ids
+            or not isinstance(name, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
+            or "input" not in request
+        ):
+            raise TurnError("Invalid tool request or duplicate toolUseId.")
+        seen_ids.add(identifier)
+        requests.append(request)
+
+    if reason == "end_turn" and (requests or not has_text):
+        raise TurnError("Expected a complete text answer without pending tools.")
+    if reason == "tool_use" and not requests:
+        raise TurnError("Bedrock requested tool use without a valid toolUse block.")
+    return message, requests
+
 
 class Agent:
     def __init__(
@@ -43,25 +108,14 @@ class Agent:
         while self.metrics.invocations < MAX_INVOCATIONS:
             self.metrics.invocations += 1
             response = self.client.converse(history + turn.messages, SYSTEM_PROMPT, TOOL_CONFIG)
-            self.metrics.input_tokens += response["usage"]["inputTokens"]
-            self.metrics.output_tokens += response["usage"]["outputTokens"]
-            self.metrics.latency_ms += response["metrics"]["latencyMs"]
-
-            reason = response["stopReason"]
-            if reason not in ("end_turn", "tool_use"):
-                raise TurnError(f"Unexpected Bedrock stop reason: {reason}")
-            message = response["output"]["message"]
+            if not isinstance(response, dict):
+                raise TurnError("Invalid Bedrock response.")
+            self.metrics.record_response(response)
+            message, requests = _read_message(response)
             turn.add_assistant_message(message)
-            requests = [block["toolUse"] for block in message["content"] if "toolUse" in block]
-
-            if reason == "end_turn":
-                if requests:
-                    raise TurnError("Unexpected tool request in final answer.")
+            if not requests:
                 self.conversation.append_turn(turn)
                 return message
-
-            if not requests:
-                raise TurnError("Bedrock requested tool use without a toolUse block.")
 
             results = []
             for request in requests:

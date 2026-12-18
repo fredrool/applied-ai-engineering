@@ -51,4 +51,6 @@ def test_dispatch_registered_handlers() -> None:
     ],
 )
 def test_invalid_arguments(name: str, arguments: object) -> None:
-    assert dispatch(name, arguments)["error"]["code"] == "invalid_arguments"
+    error = dispatch(name, arguments)["error"]
+    assert error["code"] == "INVALID_ARGUMENTS"
+    assert error["message"]

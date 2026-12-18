@@ -4,9 +4,9 @@
 
 ## Objective
 
-Phase 6 connects Boto3's synchronous Bedrock Runtime `converse` method to
-three read-only Python tools. The model can answer general questions directly
-or request records from the simulated Nexora machine repository.
+Phase 7 adds error handling to the synchronous Bedrock Converse loop. The model
+can answer general questions directly or use three read-only Python tools to
+query the simulated Nexora machine repository.
 
 ## Tool definitions
 
@@ -41,6 +41,38 @@ validation. Handlers serialize records with `model_dump(mode="json")`.
 5. Only a completed turn is added to the session. An unexpected stop reason,
    an API failure, or reaching 10 invocations without a final answer leaves
    the previous conversation intact. A final answer on call 10 is accepted.
+
+## Recovering from errors
+
+Each failed tool returns a `toolResult` with its original `toolUseId`,
+`status="error"`, and a JSON object containing `error.code` and `error.message`.
+The model can correct its next request within the same turn. Tool errors
+exclude raw exceptions and stack traces.
+
+| Code | Meaning | Possible next step |
+| --- | --- | --- |
+| `UNKNOWN_TOOL` | The name is outside the registry. | Select a registered tool. |
+| `INVALID_ARGUMENTS` | The input violates the tool contract. | Use the expected fields and allowed status values. |
+| `MACHINE_NOT_FOUND` | The repository has no matching ID. | Ask for the correct machine ID. |
+| `TOOL_EXECUTION_FAILED` | The handler raised an unexpected exception. | Explain that the lookup failed. |
+
+The agent checks the entire request batch before dispatch. A missing or duplicate
+ID makes correlation unreliable, so the turn fails before any tool runs.
+Malformed messages, empty final answers, pending tools on `end_turn`, and
+unexpected stop reasons such as `max_tokens` also fail the turn. The CLI keeps
+the last completed conversation and accepts another question.
+
+Botocore uses standard retries with up to **3 total attempts per invocation**,
+including the first attempt. The connection timeout is 5 seconds and the read
+timeout is 60 seconds. SDK retries do not count as separate agent invocations.
+The application never retries an AWS error itself. After throttling, wait before
+resubmitting. For access or credential failures, check permissions or refresh
+the AWS session. If client initialization fails, fix the configuration and restart.
+
+The system prompt asks the model to distinguish readings from interpretations.
+For example, it can report a temperature of 87 °C. Without applicable limits,
+it cannot infer overheating or safe operation from that reading alone. This
+guidance is prompt-based and the application does not verify generated claims.
 
 ## Machine repository
 

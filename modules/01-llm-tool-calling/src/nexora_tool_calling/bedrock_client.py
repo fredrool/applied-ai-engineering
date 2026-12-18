@@ -1,6 +1,7 @@
 from typing import Any
 
 import boto3
+from botocore.config import Config
 
 from nexora_tool_calling.config import BedrockConfig
 from nexora_tool_calling.conversation import Message
@@ -9,7 +10,15 @@ from nexora_tool_calling.conversation import Message
 class BedrockClient:
     def __init__(self, config: BedrockConfig) -> None:
         self.config = config
-        self.client = boto3.client("bedrock-runtime", region_name=config.region)
+        self.client = boto3.client(
+            "bedrock-runtime",
+            region_name=config.region,
+            config=Config(
+                retries={"mode": "standard", "total_max_attempts": 3},
+                connect_timeout=5,
+                read_timeout=60,
+            ),
+        )
 
     def converse(
         self,

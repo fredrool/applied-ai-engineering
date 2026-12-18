@@ -1,5 +1,5 @@
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -93,10 +93,82 @@ def test_mixed_errors_and_success_are_returned_to_model() -> None:
     assert [r["toolUseId"] for r in results] == ["a", "b", "c", "d"]
     assert [r["status"] for r in results] == ["error", "error", "error", "success"]
     assert [r["content"][0]["json"]["error"]["code"] for r in results[:3]] == [
-        "unknown_machine",
-        "unknown_tool",
-        "invalid_arguments",
+        "MACHINE_NOT_FOUND",
+        "UNKNOWN_TOOL",
+        "INVALID_ARGUMENTS",
     ]
+
+
+def test_model_corrects_invalid_status() -> None:
+    client = Mock(spec=BedrockClient)
+    client.converse.side_effect = [
+        response(request("bad", "get_machines_by_status", status="BROKEN")),
+        response(request("fixed", "get_machines_by_status", status="FAULT")),
+        response(),
+    ]
+    agent = Agent(client)
+    agent.run_turn("Which machines have a fault?")
+    first = client.converse.call_args_list[1].args[0][-1]["content"][0]["toolResult"]
+    assert first["toolUseId"] == "bad"
+    assert first["status"] == "error"
+    error = first["content"][0]["json"]["error"]
+    assert error["code"] == "INVALID_ARGUMENTS"
+    assert all(s in error["message"] for s in ("RUNNING", "IDLE", "MAINTENANCE", "FAULT"))
+    second = client.converse.call_args.args[0][-1]["content"][0]["toolResult"]
+    assert second["toolUseId"] == "fixed"
+    assert second["status"] == "success"
+    assert second["content"][0]["json"]["machines"][0]["machine_id"] == "CNC-003"
+
+
+def test_execution_exception_is_sanitized_and_other_tools_continue() -> None:
+    client = Mock(spec=BedrockClient)
+    client.converse.side_effect = [
+        response(request("a", "get_machine_status", machine_id="X"), request("b")),
+        response(),
+    ]
+    with patch(
+        "nexora_tool_calling.tools.handlers._repository.get_by_id",
+        side_effect=RuntimeError("private backend detail"),
+    ):
+        Agent(client).run_turn("Check")
+    messages = client.converse.call_args.args[0]
+    assert "private backend detail" not in str(messages)
+    first, second = [b["toolResult"] for b in messages[-1]["content"]]
+    assert first["toolUseId"] == "a"
+    assert first["status"] == "error"
+    error = first["content"][0]["json"]["error"]
+    assert error["code"] == "TOOL_EXECUTION_FAILED"
+    assert error["message"]
+    assert second["toolUseId"] == "b"
+    assert second["status"] == "success"
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        None,
+        {},
+        response() | {"usage": None},
+        response() | {"output": {}},
+        response() | {"stopReason": "content_filtered"},
+        response() | {"stopReason": "tool_use"},
+        response(request("a")) | {"stopReason": "end_turn"},
+        response({"toolUse": None}),
+        response({"toolUse": {"name": "list_machines", "input": {}}}),
+        response(request("a"), request("a")),
+        response(request("a"), request("")),
+        response() | {"output": {"message": {"role": "assistant", "content": []}}},
+        response() | {"output": {"message": {"role": "assistant", "content": [{"text": " "}]}}},
+    ],
+)
+def test_malformed_response_is_never_committed(malformed: object) -> None:
+    client = Mock(spec=BedrockClient)
+    client.converse.return_value = malformed
+    agent = Agent(client)
+    with patch("nexora_tool_calling.agent.dispatch") as dispatch, pytest.raises(TurnError):
+        agent.run_turn("Check")
+    dispatch.assert_not_called()
+    assert agent.conversation.messages == []
 
 
 @pytest.mark.parametrize("finish", [True, False])
