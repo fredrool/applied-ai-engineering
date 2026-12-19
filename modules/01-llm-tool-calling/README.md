@@ -45,12 +45,13 @@ flowchart TD
 |   |-- config.py, prompts.py      Settings and system instructions
 |   |-- bedrock_client.py          Boto3 request construction and SDK policy
 |   |-- agent.py, conversation.py  Turn execution and session history
+|   |-- evaluate.py             Behavioral evaluation CLI
 |   |-- observability.py           Event correlation and measurements
 |   |-- domain/machine.py          Immutable records and status enum
 |   |-- repositories/              Simulated machine snapshots
 |   +-- tools/                     Definitions, registry and handlers
 |-- tests/                         Offline Pytest suite
-+-- evaluations/scenarios.json      Manual behavioral checks
++-- evaluations/scenarios.json      Behavioral evaluation dataset
 ```
 
 For a first run, start with [Setup](#setup). For offline validation, follow
@@ -380,23 +381,70 @@ rollback, CLI recovery and structured logs. Scripted Converse responses make
 failure paths repeatable. A mocked clock checks exact durations. These tests
 cannot establish how a particular model will choose tools or phrase an answer.
 
-## Behavioral evaluation scenarios
+## Behavioral evaluation runner
 
-[scenarios.json](evaluations/scenarios.json) is a manual review dataset.
-There is no evaluation runner. Start each scenario with an empty session,
-enter the lines in `conversation_setup` in order, then enter `user_prompt`.
-A setup line of `/reset` clears the session before the next line. Running
-prompts against a live model incurs the same costs as ordinary CLI use.
+Run these commands from `modules/01-llm-tool-calling`. Help and listing work
+offline without AWS credentials. The runner validates the Pydantic schema
+and unique IDs in [scenarios.json](evaluations/scenarios.json) before running
+a selected scenario. Enter scenario IDs with `--scenario` in PowerShell.
+Typing an ID at the interactive `You>` prompt sends the literal text to Bedrock.
 
-Compare the answer with `expected_facts` and `behavioral_constraints`.
-Inspect the CLI tool requests against `expected_tool_selection.any_of`.
-Each inner array describes one acceptable set of calls for the **final prompt**.
-An empty inner array permits a direct answer. Equivalent casing of machine
-IDs, tool ordering and batching are immaterial unless the prompt requires
-a particular approach. The alternatives illustrate valid strategies. Judge
-other strategies by whether they retrieve enough evidence and respect the
-request. For example, a comparison can use two lookups or a single inventory
-query. The separate-lookups case explicitly asks for both individual calls.
+```powershell
+uv run --locked python -m nexora_tool_calling.evaluate
+uv run --locked python -m nexora_tool_calling.evaluate --list
+```
+
+**Live evaluations consume AWS Bedrock tokens and may incur charges.**
+Both setup prompts and evaluated prompts can trigger multiple invocations.
+Use the same AWS configuration as the interactive agent. Choose one command
+below. Only `--all` runs the entire dataset.
+
+```powershell
+uv run --locked python -m nexora_tool_calling.evaluate --scenario reset-reference
+uv run --locked python -m nexora_tool_calling.evaluate --scenario single-status --output single.json
+uv run --locked python -m nexora_tool_calling.evaluate --all --output native-baseline.json
+```
+
+### What gets evaluated
+
+Each scenario gets a fresh agent and empty history. The runner processes
+`conversation_setup` in order. A setup line of `/reset` clears history locally
+without an invocation. For example, `reset-reference` looks up ROB-001,
+resets the session, then asks "What was its vibration reading?" Only the
+last question is scored. The lookup still contributes to setup costs.
+
+The agent receives the setup prompts and final `user_prompt` through the
+normal Converse loop. It never receives the answer key. The existing tool
+callback records final-turn requests across all rounds, including requests
+that return tool errors. Each `expected_tool_selection.any_of` alternative
+is a complete list of calls. A match requires identical tool names and
+arguments in any order, including repeated calls. Machine IDs are trimmed
+and compared case-insensitively. An empty alternative accepts zero calls.
+A mismatch prints expected and actual calls. A successful comparison only
+establishes tool selection, even if one of those tools returned an error.
+
+### Reading a baseline report
+
+- `results` pairs each scenario and its review criteria with the actual
+  response, calls, setup metrics and final-turn metrics. Review the answer
+  against `expected_facts` and `behavioral_constraints` yourself. Both statuses
+  remain `REQUIRES_REVIEW` regardless of the tool selection result.
+- `summary.tool_selection_pass_rate` is the fraction of **all selected
+  scenarios** with a tool match. A failed setup skips the final question.
+  A failed execution retains any partial calls and measurements. Both count
+  as agent failures and remain `NOT_EVALUATED` for tool selection.
+- `summary.setup` and `summary.evaluated` separately sum end-to-end turn
+  durations in milliseconds, invocations, tool requests, tool errors,
+  failures and reported tokens. Compare token coverage counts with
+  invocations to spot partial totals. Missing token totals appear as `null`.
+- Exit code 0 means execution completed, including possible tool mismatches.
+  Code 1 indicates at least one failed agent turn. Code 2 indicates a CLI,
+  configuration, dataset or report error.
+- `--output` writes UTF-8 JSON with the model configuration and UTC timestamp.
+  Use an existing directory and a distinct filename for each run. Reports
+  can contain model responses and raw tool arguments. Keep them private.
+  Use the same scenarios and model settings when comparing architectures.
+  Live responses can vary between runs.
 
 ## Architectural decisions and trade-offs
 
