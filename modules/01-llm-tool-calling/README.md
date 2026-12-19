@@ -4,7 +4,7 @@
 
 ## Objective
 
-Phase 7 adds error handling to the synchronous Bedrock Converse loop. The model
+Phase 8 adds structured events and turn metrics to the synchronous Bedrock Converse loop. The model
 can answer general questions directly or use three read-only Python tools to
 query the simulated Nexora machine repository.
 
@@ -133,16 +133,17 @@ aws sso login --profile $env:AWS_PROFILE
 
 ## Configuration
 
-All three settings are optional. The following PowerShell assignments show
+All four settings are optional. The following PowerShell assignments show
 their defaults and apply only to the current session.
 
 ```powershell
 $env:AWS_REGION = "us-east-1"
 $env:BEDROCK_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 $env:BEDROCK_MAX_TOKENS = "512"
+$env:NEXORA_LOG_LEVEL = "INFO"
 ```
 
-Pydantic validates the settings before the client is created. Region and model
+Pydantic validates the Bedrock settings before the client is created. Region and model
 ID must be nonempty. The output token limit must be a positive integer.
 
 ## Run the application
@@ -151,7 +152,7 @@ Each question can make up to 10 live Bedrock calls and may incur AWS charges.
 Use fictional examples and keep confidential data out of the conversation.
 
 ```powershell
-uv run --locked 01-llm-tool-calling
+uv run --locked python -m nexora_tool_calling
 ```
 
 Try these lines one at a time. The first two demonstrate a normal conversation.
@@ -209,13 +210,66 @@ Completed turns include all native assistant content blocks and tool results.
 Follow-up questions can refer to those records until the session ends or
 you use `/reset`.
 
-After each turn the CLI shows attempted invocations, total input and output
-tokens, and the sum of Bedrock's reported latencies (`metrics.latencyMs`).
-Only received responses contribute tokens and latency. Local tool execution
-time is excluded.
 Input token counts can grow as the history grows. The application never saves
 history to disk, summarizes it, or truncates it. Use `/reset` to start fresh
 if the conversation approaches the model's context limit.
+
+## Observability
+
+The CLI prints answers, tool requests and results, and a summary for each
+completed or failed turn to stdout. These interactive details can contain
+payloads. Keep stdout separate when collecting diagnostic logs. For example,
+this PowerShell command saves stderr during a live session.
+
+```powershell
+uv run --locked python -m nexora_tool_calling 2> events.jsonl
+```
+
+The existing `uv run --locked 01-llm-tool-calling` command also works.
+`NEXORA_LOG_LEVEL` controls only the application's diagnostic logger. The
+default `INFO` includes all nine events. `WARNING` includes tool failures
+and errors. `ERROR` includes failed invocations and failed turns. Unknown
+levels fall back to `INFO`. The logger excludes prompts, history, credentials,
+tool arguments, results, and exception messages.
+
+Each JSON line has a UTC timestamp, a unique turn ID shared by the operations
+in that turn, an operation ID, and a status. Match starts to outcomes using
+`(turn_id, operation_id)`. A tool's `parent_id` identifies the invocation that
+requested it. Its `tool_use_id` preserves Bedrock's original `toolUseId`.
+
+| Start | Success | Error |
+| --- | --- | --- |
+| `agent_turn_started` | `agent_turn_completed` | `agent_turn_failed` |
+| `llm_invocation_started` | `llm_invocation_completed` | `llm_invocation_failed` |
+| `tool_execution_started` | `tool_execution_completed` | `tool_execution_failed` |
+
+For example, a lookup can fail and the model can still answer successfully.
+These two events belong to the same turn.
+
+```json
+{"timestamp":"2026-12-18T12:00:00.000000+00:00","event":"tool_execution_started","turn_id":"abc123","operation_id":"tool-1","status":"started","parent_id":"llm-1","name":"get_machine_status","tool_use_id":"req-1"}
+{"timestamp":"2026-12-18T12:00:00.002000+00:00","event":"tool_execution_failed","turn_id":"abc123","operation_id":"tool-1","status":"error","parent_id":"llm-1","name":"get_machine_status","tool_use_id":"req-1","error_code":"MACHINE_NOT_FOUND","duration_ms":2.0}
+```
+
+### Reading the summary
+
+- `duration_ms` on a turn measures the whole agent loop independently with
+  `time.perf_counter()`. It includes history management and tool display.
+- `client_ms` sums client invocation times, including SDK retries and response
+  validation. `latency_ms` sums Bedrock's reported latencies. These intervals
+  overlap, so adding them would double count time.
+- `invocations` counts attempted Converse calls. `sdk_retries` sums SDK
+  `RetryAttempts` from responses and AWS errors. Stop reasons follow call order.
+- Input, output, cache read, and cache write tokens accumulate independently.
+  A missing measurement appears as JSON `null` or CLI `n/a`. A confirmed zero
+  stays zero. The `reported` counts identify partial sums. For example,
+  `Cache read tokens: 80 (1/2)` means only one of two calls reported that field.
+  Phase 7 validation still requires input tokens, output tokens and latency
+  on a successful response.
+- `tool_requests` counts dispatches, `tool_ms` sums dispatch times, and
+  `tool_errors` includes recoverable failures. Invalid batches fail before dispatch.
+- On failure, the final event and `agent.metrics` retain measurements even
+  when the conversation rolls back. The next turn starts with fresh metrics.
 
 ## Code quality and tests
 
@@ -226,5 +280,5 @@ access to Bedrock.
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked pyright
-uv run --locked pytest -v
+uv run --locked python -m pytest -v
 ```

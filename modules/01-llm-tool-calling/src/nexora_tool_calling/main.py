@@ -15,6 +15,7 @@ from botocore.exceptions import (
 from nexora_tool_calling.agent import Agent, TurnError
 from nexora_tool_calling.bedrock_client import BedrockClient
 from nexora_tool_calling.config import load_config
+from nexora_tool_calling.observability import TurnMetrics, cli_logging
 
 
 def aws_error_message(error: BotoCoreError | ClientError) -> str:
@@ -46,6 +47,29 @@ def display_tool(request: dict[str, Any], result: dict[str, Any]) -> None:
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+def display_metrics(metrics: TurnMetrics) -> None:
+    def measured(key: str, unit: str = "") -> str:
+        count = metrics.reported.get(key, 0)
+        if not count:
+            return "n/a"
+        coverage = "" if count == metrics.invocations else f" ({count}/{metrics.invocations})"
+        return f"{getattr(metrics, key)}{unit}{coverage}"
+
+    reasons = ", ".join(reason or "n/a" for reason in metrics.stop_reasons)
+    print(
+        f"Turn {metrics.turn_id} | Total: {metrics.duration_ms:.2f} ms\n"
+        f"Input tokens: {measured('input_tokens')} | Output tokens: {measured('output_tokens')} "
+        f"| Latency: {measured('latency_ms', ' ms')} | Invocations: {metrics.invocations}\n"
+        f"Cache read tokens: {measured('cache_read_tokens')} "
+        f"| Cache write tokens: {measured('cache_write_tokens')}\n"
+        f"Converse client: {metrics.client_ms:.2f} ms | SDK retries: {measured('sdk_retries')} "
+        f"| Stops: {reasons or 'n/a'}\n"
+        f"Tools: {metrics.tool_requests} | Errors: {metrics.tool_errors} "
+        f"| Tool time: {metrics.tool_ms:.2f} ms"
+    )
+
+
+@cli_logging()
 def main() -> None:
     print("Nexora Manufacturing | /reset to clear history | /exit to quit")
     try:
@@ -72,12 +96,8 @@ def main() -> None:
                 for block in message["content"]:
                     if "text" in block:
                         print(block["text"])
-
-            metrics = agent.metrics
-            print(
-                f"Input tokens: {metrics.input_tokens} | Output tokens: {metrics.output_tokens} "
-                f"| Latency: {metrics.latency_ms} ms | Invocations: {metrics.invocations}"
-            )
+            finally:
+                display_metrics(agent.metrics)
     except (BotoCoreError, ClientError) as error:
         print(f"Startup failed: {aws_error_message(error)}")
     except (KeyboardInterrupt, EOFError):

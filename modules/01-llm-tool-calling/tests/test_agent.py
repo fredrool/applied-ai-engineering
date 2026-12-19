@@ -1,9 +1,13 @@
+import json
+import logging
+from datetime import datetime
 from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
+from botocore.exceptions import ClientError
 
-from nexora_tool_calling.agent import Agent, TurnError, TurnMetrics
+from nexora_tool_calling.agent import Agent, TurnError
 from nexora_tool_calling.bedrock_client import BedrockClient
 from nexora_tool_calling.prompts import SYSTEM_PROMPT
 from nexora_tool_calling.tools.definitions import TOOL_CONFIG
@@ -36,7 +40,8 @@ def test_direct_answer() -> None:
     client.converse.assert_called_once_with([user], SYSTEM_PROMPT, TOOL_CONFIG)
     assert agent.conversation.messages == [user, response()["output"]["message"]]
     assert answer == response()["output"]["message"]
-    assert agent.metrics == TurnMetrics(1, 13, 7, 50)
+    m = agent.metrics
+    assert (m.invocations, m.input_tokens, m.output_tokens, m.latency_ms) == (1, 13, 7, 50)
 
 
 def test_single_tool_and_complete_history() -> None:
@@ -56,7 +61,8 @@ def test_single_tool_and_complete_history() -> None:
     assert agent.conversation.messages == [*messages, answer]
     agent.run_turn("Explain")
     assert client.converse.call_args.args[0][:-1] == [*messages, answer]
-    assert agent.metrics == TurnMetrics(1, 13, 7, 50)
+    m = agent.metrics
+    assert (m.invocations, m.input_tokens, m.output_tokens, m.latency_ms) == (1, 13, 7, 50)
 
 
 def test_grouped_results_and_multiple_rounds() -> None:
@@ -72,7 +78,8 @@ def test_grouped_results_and_multiple_rounds() -> None:
     assert [m["role"] for m in messages] == ["user", "assistant"] * 3
     assert [b["toolResult"]["toolUseId"] for b in messages[2]["content"]] == ["a", "b"]
     assert messages[4]["content"][0]["toolResult"]["toolUseId"] == "c"
-    assert agent.metrics == TurnMetrics(3, 39, 21, 150)
+    m = agent.metrics
+    assert (m.invocations, m.input_tokens, m.output_tokens, m.latency_ms) == (3, 39, 21, 150)
     for index, call in enumerate(client.converse.call_args_list):
         assert call.args == (messages[: 2 * index + 1], SYSTEM_PROMPT, TOOL_CONFIG)
 
@@ -187,7 +194,8 @@ def test_tenth_invocation_boundary(finish: bool) -> None:
             agent.run_turn("Long task")
         assert agent.conversation.messages == []
     assert client.converse.call_count == 10
-    assert agent.metrics == TurnMetrics(10, 130, 70, 500)
+    m = agent.metrics
+    assert (m.invocations, m.input_tokens, m.output_tokens, m.latency_ms) == (10, 130, 70, 500)
 
 
 @pytest.mark.parametrize(
@@ -209,3 +217,104 @@ def test_failure_preserves_previous_turn(failure: object, expected: type[Excepti
     assert agent.conversation.messages == previous
     agent.run_turn("Try again")
     assert client.converse.call_args.args[0][:-1] == previous
+
+
+def test_correlated_recovery_and_timing(caplog: pytest.LogCaptureFixture) -> None:
+    client = Mock(spec=BedrockClient)
+    first = response(
+        request("a", "get_machine_status", machine_id="private-input"),
+        request("b", "get_machine_status", machine_id="CNC-003"),
+    )
+    first["usage"].update(cacheReadInputTokens=8, cacheWriteInputTokens=0)
+    first["ResponseMetadata"] = {"RetryAttempts": 2, "private": "private-metadata"}
+    last = response()
+    last["usage"]["cacheReadInputTokens"] = 4
+    last["ResponseMetadata"] = {"RetryAttempts": 0}
+    client.converse.side_effect = [first, last, response()]
+    agent = Agent(client)
+    caplog.set_level(logging.INFO, logger="nexora_tool_calling.observability")
+    ticks = [0, 1, 3, 4, 5, 6, 9, 10, 14, 16]
+    with patch("nexora_tool_calling.observability.perf_counter", side_effect=ticks):
+        agent.run_turn("private-question")
+
+    metrics = agent.metrics
+    events = [json.loads(message) for message in caplog.messages]
+    assert [event["event"] for event in events] == [
+        "agent_turn_started",
+        "llm_invocation_started",
+        "llm_invocation_completed",
+        "tool_execution_started",
+        "tool_execution_failed",
+        "tool_execution_started",
+        "tool_execution_completed",
+        "llm_invocation_started",
+        "llm_invocation_completed",
+        "agent_turn_completed",
+    ]
+    assert {event["turn_id"] for event in events} == {metrics.turn_id}
+    assert all(datetime.fromisoformat(event["timestamp"]).tzinfo for event in events)
+    for start, end in [(0, 9), (1, 2), (3, 4), (5, 6), (7, 8)]:
+        assert events[start]["operation_id"] == events[end]["operation_id"]
+    assert len({event["operation_id"] for event in events}) == 5
+    assert events[4]["parent_id"] == events[6]["parent_id"] == events[2]["operation_id"]
+    assert events[4]["name"] == "get_machine_status"
+    assert events[4]["tool_use_id"] == "a"
+    assert events[4]["error_code"] == "MACHINE_NOT_FOUND"
+    assert events[4]["duration_ms"] == 1000
+    assert events[6]["tool_use_id"] == "b"
+    assert events[6]["duration_ms"] == 3000
+    assert events[9]["status"] == "success"
+    assert events[9]["duration_ms"] == metrics.duration_ms == 16000
+    assert metrics.client_ms == 6000
+    assert (metrics.tool_requests, metrics.tool_errors, metrics.tool_ms) == (2, 1, 4000)
+    assert (metrics.input_tokens, metrics.output_tokens, metrics.latency_ms) == (26, 14, 100)
+    assert (metrics.cache_read_tokens, metrics.cache_write_tokens) == (12, 0)
+    assert metrics.reported["cache_write_tokens"] == 1
+    assert metrics.invocations == 2
+    assert metrics.sdk_retries == 2
+    assert metrics.stop_reasons == ["tool_use", "end_turn"]
+    for secret in ("private-", "CNC-003", "vibration_mm_s", "Done.", SYSTEM_PROMPT[:25]):
+        assert secret not in caplog.text
+
+    agent.run_turn("Again")
+    assert agent.metrics.turn_id != metrics.turn_id
+    assert agent.metrics.tool_requests == 0
+    assert agent.metrics.sdk_retries is None
+    assert agent.metrics.cache_read_tokens is agent.metrics.cache_write_tokens is None
+
+
+def test_partial_metrics_survive_sdk_error(caplog: pytest.LogCaptureFixture) -> None:
+    failure = ClientError(
+        {
+            "Error": {"Code": "ThrottlingException", "Message": "private-credential"},
+            "ResponseMetadata": {"RetryAttempts": 2},
+        },
+        "Converse",
+    )
+    client = Mock(spec=BedrockClient)
+    client.converse.side_effect = [response(request("a")), failure]
+    agent = Agent(client)
+    caplog.set_level(logging.INFO, logger="nexora_tool_calling.observability")
+    with (
+        patch("nexora_tool_calling.observability.perf_counter", side_effect=range(8)),
+        pytest.raises(ClientError),
+    ):
+        agent.run_turn("Check")
+
+    assert not agent.conversation.messages
+    assert "private-credential" not in caplog.text
+    call, turn = [json.loads(message) for message in caplog.messages[-2:]]
+    assert call["event"] == "llm_invocation_failed"
+    assert call["duration_ms"] == 1000
+    assert call["input_tokens"] is call["latency_ms"] is None
+    assert turn["event"] == "agent_turn_failed"
+    assert turn["turn_id"] == call["turn_id"] == agent.metrics.turn_id
+    assert turn["error_code"] == call["error_code"] == "ThrottlingException"
+    assert turn["duration_ms"] == 7000
+    assert turn["client_ms"] == 2000
+    assert turn["tool_ms"] == 1000
+    assert turn["invocations"] == 2
+    assert turn["sdk_retries"] == 2
+    assert turn["reported"]["sdk_retries"] == 1
+    assert turn["input_tokens"] == agent.metrics.input_tokens == 13
+    assert turn["stop_reasons"] == ["tool_use", None]

@@ -191,3 +191,32 @@ def test_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.region == "us-east-1"
     assert config.model_id == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     assert config.max_tokens == 512
+
+
+@pytest.mark.parametrize("level, count", [("INFO", 8), ("ERROR", 2)])
+def test_cli_log_streams(
+    level: str, count: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEXORA_LOG_LEVEL", level)
+    normal = {
+        "stopReason": "end_turn",
+        "output": {"message": {"role": "assistant", "content": [{"text": "Private answer"}]}},
+        "usage": {"inputTokens": 8, "outputTokens": 2},
+        "metrics": {"latencyMs": 40},
+    }
+    with (
+        patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client,
+        patch("builtins.input", side_effect=["Private question", "Retry", "/exit"]),
+    ):
+        create_client.return_value.converse.side_effect = [NoCredentialsError(), normal]
+        main()
+
+    stdout, stderr = capsys.readouterr()
+    assert stdout.count("SDK retries: n/a") == 2
+    assert "Input tokens: n/a" in stdout
+    assert "Private answer" in stdout
+    assert "agent_turn" not in stdout
+    assert "Private" not in stderr
+    events = [json.loads(line) for line in stderr.splitlines()]
+    assert len(events) == count
+    assert all(event["turn_id"] in stdout for event in events)
