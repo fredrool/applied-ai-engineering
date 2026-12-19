@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -15,7 +15,7 @@ _logger.addHandler(logging.NullHandler())
 
 
 @contextmanager
-def cli_logging() -> Iterator[None]:
+def cli_logging() -> Generator[None, None, None]:
     """Send only our events to stderr, leaving SDK and root logging untouched."""
     level = os.getenv("NEXORA_LOG_LEVEL", "INFO").strip().upper()
     levels = logging.getLevelNamesMapping()
@@ -134,7 +134,7 @@ class TurnMetrics:
         _logger.log(level, json.dumps(record))
 
     @contextmanager
-    def turn(self) -> Iterator[None]:
+    def turn(self) -> Generator[None, None, None]:
         start = perf_counter()
         self._emit("agent_turn_started", "turn", "started")
         try:
@@ -152,7 +152,7 @@ class TurnMetrics:
                 self._emit("agent_turn_completed", "turn", "success", **totals)
 
     @contextmanager
-    def invocation(self) -> Iterator[Invocation]:
+    def invocation(self) -> Generator[Invocation, None, None]:
         self.invocations += 1
         operation = f"llm-{self.invocations}"
         call = Invocation()
@@ -186,7 +186,7 @@ class TurnMetrics:
             )
 
     @contextmanager
-    def tool(self, name: str, tool_use_id: str) -> Iterator[ToolExecution]:
+    def tool(self, name: str, tool_use_id: str) -> Generator[ToolExecution, None, None]:
         self.tool_requests += 1
         operation = f"tool-{self.tool_requests}"
         parent = f"llm-{self.invocations}"

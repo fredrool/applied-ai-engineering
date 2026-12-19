@@ -10,6 +10,12 @@ from nexora_tool_calling.prompts import SYSTEM_PROMPT
 from nexora_tool_calling.tools.definitions import TOOL_CONFIG
 
 
+@pytest.fixture(autouse=True)
+def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("AWS_REGION", "BEDROCK_MODEL_ID", "BEDROCK_MAX_TOKENS", "NEXORA_LOG_LEVEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_multi_turn_session(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -144,8 +150,24 @@ def test_graceful_exit(interrupt: type[BaseException], capsys: pytest.CaptureFix
             ),
             "access denied",
         ),
+        (
+            ClientError({"Error": {"Code": "ExpiredToken"}}, "Converse"),
+            "expired",
+        ),
+        (
+            ClientError({"ResponseMetadata": {"HTTPStatusCode": 503}}, "Converse"),
+            "temporarily unavailable",
+        ),
         (NoCredentialsError(), "credentials"),
         (ReadTimeoutError(endpoint_url="private detail"), "connection"),
+        (
+            {
+                "stopReason": "private detail",
+                "usage": {"inputTokens": 1, "outputTokens": 1},
+                "metrics": {"latencyMs": 10},
+            },
+            "Unexpected Bedrock stop reason",
+        ),
         ({"stopReason": "end_turn"}, "Missing Bedrock usage"),
     ],
 )
@@ -183,10 +205,29 @@ def test_credentials_failure_at_startup(capsys: pytest.CaptureFixture[str]) -> N
     assert "Startup failed: Check your AWS profile and credentials" in capsys.readouterr().out
 
 
-def test_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("AWS_REGION", "BEDROCK_MODEL_ID", "BEDROCK_MAX_TOKENS"):
-        monkeypatch.delenv(name, raising=False)
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("AWS_REGION", " "),
+        ("BEDROCK_MODEL_ID", ""),
+        ("BEDROCK_MAX_TOKENS", "0"),
+        ("BEDROCK_MAX_TOKENS", "private-value"),
+    ],
+)
+def test_invalid_configuration_stops_before_client_creation(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(name, value)
+    with patch("nexora_tool_calling.bedrock_client.boto3.client") as create_client:
+        main()
+    create_client.assert_not_called()
+    stdout, stderr = capsys.readouterr()
+    assert "Startup failed" in stdout and name in stdout
+    assert "private-value" not in stdout + stderr
+    assert not stderr
 
+
+def test_config_defaults() -> None:
     config = load_config()
     assert config.region == "us-east-1"
     assert config.model_id == "us.anthropic.claude-haiku-4-5-20251001-v1:0"

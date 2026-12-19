@@ -2,11 +2,59 @@
 
 [Explore the 10 phases and their learning objectives](PHASES.md)
 
-## Objective
+The Nexora assistant answers manufacturing questions and queries five simulated
+machine records. Python controls which tools can run. Amazon Bedrock Converse
+chooses whether to request them and writes the answer.
 
-Phase 8 adds structured events and turn metrics to the synchronous Bedrock Converse loop. The model
-can answer general questions directly or use three read-only Python tools to
-query the simulated Nexora machine repository.
+## Learning objectives
+
+- Trace a native Boto3 Converse exchange across several tool rounds.
+- Validate model-generated inputs and restrict execution to registered handlers.
+- Keep completed conversation history consistent when a request fails.
+- Use correlated events to distinguish service latency, SDK retries and local work.
+- Test the Python control flow offline and assess model behavior separately.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    CLI["Interactive CLI"] -->|question| A["Agent"]
+    A <-->|read history and commit completed turns| C["Conversation"]
+    A -->|system, messages, toolConfig| B["BedrockClient"]
+    B <-->|Boto3 Converse| L["Amazon Bedrock"]
+    B -->|assistant message and stop reason| A
+    A -->|validated toolUse blocks| R["Registry and Pydantic validation"]
+    R --> H["Read-only handlers"]
+    H --> M["In-memory machine repository"]
+    M -->|records| H
+    H -->|JSON data| R
+    R -->|data or error for each toolResult| A
+    A -->|events and timings| O["Observability"]
+    O -->|JSON lines| E["stderr"]
+    A -->|answer, tool details and metrics| CLI
+```
+
+## Project structure
+
+```text
+01-llm-tool-calling/
+|-- pyproject.toml, uv.lock, .python-version
+|-- README.md, PHASES.md
+|-- src/nexora_tool_calling/
+|   |-- __main__.py, main.py       Package entry point and interactive CLI
+|   |-- config.py, prompts.py      Settings and system instructions
+|   |-- bedrock_client.py          Boto3 request construction and SDK policy
+|   |-- agent.py, conversation.py  Turn execution and session history
+|   |-- observability.py           Event correlation and measurements
+|   |-- domain/machine.py          Immutable records and status enum
+|   |-- repositories/              Simulated machine snapshots
+|   +-- tools/                     Definitions, registry and handlers
+|-- tests/                         Offline Pytest suite
++-- evaluations/scenarios.json      Manual behavioral checks
+```
+
+For a first run, start with [Setup](#setup). For offline validation, follow
+[Code quality and tests](#code-quality-and-tests) after installing dependencies.
 
 ## Tool definitions
 
@@ -27,6 +75,41 @@ mapping and uses Pydantic's `validate_call` to validate arguments before
 running the handler. Extra arguments, invalid statuses, and blank IDs fail
 validation. Handlers serialize records with `model_dump(mode="json")`.
 
+## Tool calling protocol
+
+The system instructions travel in `system`, separately from the ordered
+`messages`. A model request is a proposal. The application checks the message
+and request IDs, then the registry checks the name and arguments. For example,
+a `tool_use` response might supply this assistant message.
+
+```json
+{
+  "role": "assistant",
+  "content": [
+    {"toolUse": {"toolUseId": "req-1", "name": "get_machine_status", "input": {"machine_id": "CNC-999"}}}
+  ]
+}
+```
+
+The agent keeps that message intact and adds the matching result under the
+user role. The ID links a result to its specific request even when the same
+tool appears twice. The next invocation can explain the missing record.
+
+```json
+{
+  "role": "user",
+  "content": [
+    {
+      "toolResult": {
+        "toolUseId": "req-1",
+        "status": "error",
+        "content": [{"json": {"error": {"code": "MACHINE_NOT_FOUND", "message": "Machine ID not found."}}}]
+      }
+    }
+  ]
+}
+```
+
 ## Synchronous execution loop
 
 1. `agent.py` stages the user question and calls Bedrock with the full history,
@@ -43,6 +126,10 @@ validation. Handlers serialize records with `model_dump(mode="json")`.
    the previous conversation intact. A final answer on call 10 is accepted.
 
 ## Recovering from errors
+
+A **tool error** is information the model can use to recover. A **failed turn**
+ends the loop without committing any staged messages. Metrics survive either
+outcome.
 
 Each failed tool returns a `toolResult` with its original `toolUseId`,
 `status="error"`, and a JSON object containing `error.code` and `error.message`.
@@ -65,6 +152,10 @@ the last completed conversation and accepts another question.
 Botocore uses standard retries with up to **3 total attempts per invocation**,
 including the first attempt. The connection timeout is 5 seconds and the read
 timeout is 60 seconds. SDK retries do not count as separate agent invocations.
+For example, suppose the first call requests a tool after two SDK retries.
+The second call answers immediately using the tool result. This turn has
+two agent iterations and four SDK attempts.
+
 The application never retries an AWS error itself. After throttling, wait before
 resubmitting. For access or credential failures, check permissions or refresh
 the AWS session. If client initialization fails, fix the configuration and restart.
@@ -282,3 +373,61 @@ uv run --locked ruff format --check .
 uv run --locked pyright
 uv run --locked python -m pytest -v
 ```
+
+The tests exercise domain invariants, tool definitions and dispatch, native
+message construction, multiple requests and rounds, the ten-call boundary,
+rollback, CLI recovery and structured logs. Scripted Converse responses make
+failure paths repeatable. A mocked clock checks exact durations. These tests
+cannot establish how a particular model will choose tools or phrase an answer.
+
+## Behavioral evaluation scenarios
+
+[scenarios.json](evaluations/scenarios.json) is a manual review dataset.
+There is no evaluation runner. Start each scenario with an empty session,
+enter the lines in `conversation_setup` in order, then enter `user_prompt`.
+A setup line of `/reset` clears the session before the next line. Running
+prompts against a live model incurs the same costs as ordinary CLI use.
+
+Compare the answer with `expected_facts` and `behavioral_constraints`.
+Inspect the CLI tool requests against `expected_tool_selection.any_of`.
+Each inner array describes one acceptable set of calls for the **final prompt**.
+An empty inner array permits a direct answer. Equivalent casing of machine
+IDs, tool ordering and batching are immaterial unless the prompt requires
+a particular approach. The alternatives illustrate valid strategies. Judge
+other strategies by whether they retrieve enough evidence and respect the
+request. For example, a comparison can use two lookups or a single inventory
+query. The separate-lookups case explicitly asks for both individual calls.
+
+## Architectural decisions and trade-offs
+
+| Decision | Benefit | Cost |
+| --- | --- | --- |
+| Native Boto3 Converse | Request and response details remain visible for learning and debugging. | The agent handles protocol validation and message sequencing itself. |
+| Explicit registry and Pydantic validation | Python limits execution and checks inputs independently of the model. | Tool definitions and handlers must stay aligned. |
+| Sequential dispatch | Preserves request order and simplifies error correlation. | Tool durations add up within a batch. |
+| Stage messages until success | A failed turn leaves the previous conversation usable. | History consumes memory and must be sent again on each call. |
+| Standard-library JSON logging | Diagnostics work locally without another service. | Retention and cross-session analysis require separate tooling. |
+
+## Known limitations
+
+- Five static snapshots provide no live telemetry, maintenance history, alarm
+  thresholds or machine controls. The assistant cannot establish root cause.
+- The prompt asks for grounded answers. Python validates tool inputs and the
+  response structure, but generated factual claims still require review.
+- The ten-invocation limit bounds model calls. It provides no overall deadline
+  or separate cap on the number of requests in a single tool batch.
+- Session history is in memory and grows until reset or exit. Rolling back
+  history cannot undo an external side effect. All current tools are read-only.
+- The CLI displays tool inputs and outputs. Use fictional data and keep the
+  interactive transcript separate from structured diagnostics.
+- Offline tests cannot verify account access, live model compatibility,
+  model quality, service latency or actual SDK retry behavior.
+
+## Key concepts learned
+
+A turn can span several Converse invocations. Each invocation can produce
+several tool requests, and each request needs its own matching result.
+A retry repeats an SDK attempt inside one invocation. A model correction
+after a tool error starts a new invocation. Following the turn ID across
+these events explains how a successful answer can include a failed lookup
+and why end-to-end duration differs from the sum of service latencies.

@@ -160,6 +160,10 @@ def test_execution_exception_is_sanitized_and_other_tools_continue() -> None:
         response() | {"stopReason": "content_filtered"},
         response() | {"stopReason": "tool_use"},
         response(request("a")) | {"stopReason": "end_turn"},
+        response(request("a"), {"toolResult": {"toolUseId": "a", "content": [{"text": "x"}]}}),
+        response(request("a"), {"SDK_UNKNOWN_MEMBER": {"name": "futureBlock"}}),
+        response(request("a"), request("b", "invalid name")),
+        response(request("a"), {"text": "Mixed", **request("b")}),
         response({"toolUse": None}),
         response({"toolUse": {"name": "list_machines", "input": {}}}),
         response(request("a"), request("a")),
@@ -217,6 +221,22 @@ def test_failure_preserves_previous_turn(failure: object, expected: type[Excepti
     assert agent.conversation.messages == previous
     agent.run_turn("Try again")
     assert client.converse.call_args.args[0][:-1] == previous
+
+
+@pytest.mark.parametrize("invalid", [True, -1, 1.5, "10"])
+def test_invalid_usage_preserves_valid_measurements(invalid: object) -> None:
+    client = Mock(spec=BedrockClient)
+    malformed = response(request("a"))
+    malformed["usage"]["inputTokens"] = invalid
+    client.converse.return_value = malformed
+    agent = Agent(client)
+    with pytest.raises(TurnError, match="Invalid Bedrock usage"):
+        agent.run_turn("Check")
+    assert agent.conversation.messages == []
+    assert agent.metrics.input_tokens is None
+    assert agent.metrics.output_tokens == 7
+    assert agent.metrics.latency_ms == 50
+    assert agent.metrics.tool_requests == 0
 
 
 def test_correlated_recovery_and_timing(caplog: pytest.LogCaptureFixture) -> None:

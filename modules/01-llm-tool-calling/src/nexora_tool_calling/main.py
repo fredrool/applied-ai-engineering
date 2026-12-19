@@ -11,6 +11,7 @@ from botocore.exceptions import (
     PartialCredentialsError,
     ProfileNotFound,
 )
+from pydantic import ValidationError
 
 from nexora_tool_calling.agent import Agent, TurnError
 from nexora_tool_calling.bedrock_client import BedrockClient
@@ -73,7 +74,13 @@ def display_metrics(metrics: TurnMetrics) -> None:
 def main() -> None:
     print("Nexora Manufacturing | /reset to clear history | /exit to quit")
     try:
-        agent = Agent(BedrockClient(load_config()), on_tool=display_tool)
+        config = load_config()
+    except ValidationError as error:
+        fields = ", ".join(str(item["loc"][0]) for item in error.errors(include_input=False))
+        print(f"Startup failed: Check {fields}.")
+        return
+    try:
+        agent = Agent(BedrockClient(config), on_tool=display_tool)
         while True:
             text = input("You> ").strip()
             if not text:

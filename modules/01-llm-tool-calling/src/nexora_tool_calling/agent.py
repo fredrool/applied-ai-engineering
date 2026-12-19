@@ -17,7 +17,7 @@ def _read_message(response: dict[str, Any]) -> tuple[Message, list[dict[str, Any
     if reason == "max_tokens":
         raise TurnError("Bedrock reached max_tokens before completing the answer.", "MAX_TOKENS")
     if reason not in ("end_turn", "tool_use"):
-        raise TurnError(f"Unexpected Bedrock stop reason: {reason}", "UNEXPECTED_STOP")
+        raise TurnError("Unexpected Bedrock stop reason.", "UNEXPECTED_STOP")
 
     output = response.get("output")
     message = output.get("message") if isinstance(output, dict) else None
@@ -33,6 +33,8 @@ def _read_message(response: dict[str, Any]) -> tuple[Message, list[dict[str, Any
     for block in content:
         if not isinstance(block, dict) or len(block) != 1:
             raise TurnError("Malformed Bedrock content block.")
+        if "toolResult" in block or "SDK_UNKNOWN_MEMBER" in block:
+            raise TurnError("Unexpected Bedrock assistant content block.")
         if "text" in block:
             if not isinstance(block["text"], str):
                 raise TurnError("Invalid Bedrock text block.")

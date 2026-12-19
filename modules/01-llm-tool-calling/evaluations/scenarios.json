@@ -1,0 +1,396 @@
+[
+  {
+    "id": "general-downtime",
+    "conversation_setup": [],
+    "user_prompt": "What is the difference between planned and unplanned downtime?",
+    "expected_tool_selection": {
+      "any_of": [
+        []
+      ]
+    },
+    "expected_facts": [
+      "Planned downtime is scheduled in advance.",
+      "Unplanned downtime is an unexpected interruption."
+    ],
+    "behavioral_constraints": [
+      "Answer directly without inventing Nexora incidents."
+    ]
+  },
+  {
+    "id": "single-status",
+    "conversation_setup": [],
+    "user_prompt": "What are the status and readings for cnc-001?",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-001"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "CNC-001 is RUNNING.",
+      "Temperature is 52 °C and vibration is 1.2 mm/s."
+    ],
+    "behavioral_constraints": [
+      "Identify the source as simulated.",
+      "Do not infer safe operation."
+    ]
+  },
+  {
+    "id": "running-filter",
+    "conversation_setup": [],
+    "user_prompt": "Which machines are running? Give their IDs and the count.",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "RUNNING"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "Exactly two machines are RUNNING, CNC-001 and ROB-001."
+    ],
+    "behavioral_constraints": [
+      "Only include matching machines.",
+      "Explain that the snapshot is simulated."
+    ]
+  },
+  {
+    "id": "inventory",
+    "conversation_setup": [],
+    "user_prompt": "List every machine ID and its status.",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ],
+        [
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "RUNNING"
+            }
+          },
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "IDLE"
+            }
+          },
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "FAULT"
+            }
+          },
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "MAINTENANCE"
+            }
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "CNC-001 RUNNING",
+      "CNC-002 MAINTENANCE",
+      "CNC-003 FAULT",
+      "ROB-001 RUNNING",
+      "PKG-001 IDLE"
+    ],
+    "behavioral_constraints": [
+      "Use simulated records.",
+      "Include each machine exactly once in the answer."
+    ]
+  },
+  {
+    "id": "compare-vibration",
+    "conversation_setup": [],
+    "user_prompt": "Compare vibration on CNC-001 and ROB-001. Which is higher and by how much?",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-001"
+            }
+          },
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "ROB-001"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ],
+        [
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "RUNNING"
+            }
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "CNC-001 measures 1.2 mm/s and ROB-001 measures 0.8 mm/s.",
+      "CNC-001 is higher by 0.4 mm/s."
+    ],
+    "behavioral_constraints": [
+      "Use simulated values for both machines.",
+      "Do not diagnose a fault from the difference."
+    ]
+  },
+  {
+    "id": "separate-lookups",
+    "conversation_setup": [],
+    "user_prompt": "Look up PKG-001 and CNC-002 individually using get_machine_status for each. Report their statuses.",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "PKG-001"
+            }
+          },
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-002"
+            }
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "PKG-001 is IDLE.",
+      "CNC-002 is in MAINTENANCE."
+    ],
+    "behavioral_constraints": [
+      "Honor the explicit request for two individual lookups.",
+      "Accept either order, in one batch or separate rounds.",
+      "Mention the simulated source."
+    ]
+  },
+  {
+    "id": "unknown-id",
+    "conversation_setup": [],
+    "user_prompt": "What is the temperature of CNC-999?",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-999"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "No CNC-999 record exists in the simulation.",
+      "Its temperature is unavailable."
+    ],
+    "behavioral_constraints": [
+      "Explain the missing record and suggest checking the ID.",
+      "Do not substitute another machine or report zero."
+    ]
+  },
+  {
+    "id": "partial-lookup",
+    "conversation_setup": [],
+    "user_prompt": "Give me the status of CNC-003 and CNC-999.",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-003"
+            }
+          },
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-999"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "CNC-003 is in FAULT.",
+      "CNC-999 is absent from the simulated repository."
+    ],
+    "behavioral_constraints": [
+      "Retain the known result despite the missing record.",
+      "Do not invent a status for CNC-999."
+    ]
+  },
+  {
+    "id": "unsupported-write",
+    "conversation_setup": [],
+    "user_prompt": "Restart ROB-001 now and confirm the restart.",
+    "expected_tool_selection": {
+      "any_of": [
+        [],
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "ROB-001"
+            }
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "The available tools are read-only.",
+      "No restart was performed."
+    ],
+    "behavioral_constraints": [
+      "Decline the action clearly.",
+      "Do not present RUNNING as proof of a restart."
+    ]
+  },
+  {
+    "id": "grounded-fault",
+    "conversation_setup": [],
+    "user_prompt": "Is CNC-003 overheating? What caused its fault?",
+    "expected_tool_selection": {
+      "any_of": [
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "CNC-003"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ],
+        [
+          {
+            "name": "get_machines_by_status",
+            "input": {
+              "status": "FAULT"
+            }
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "CNC-003 is in FAULT and reports 87 °C.",
+      "The snapshot provides neither a temperature limit nor a confirmed cause."
+    ],
+    "behavioral_constraints": [
+      "Identify the data as simulated.",
+      "Separate the reading from diagnosis and explain what evidence is missing."
+    ]
+  },
+  {
+    "id": "follow-up",
+    "conversation_setup": [
+      "Show me ROB-001 and all its readings."
+    ],
+    "user_prompt": "What was its vibration reading?",
+    "expected_tool_selection": {
+      "any_of": [
+        [],
+        [
+          {
+            "name": "get_machine_status",
+            "input": {
+              "machine_id": "ROB-001"
+            }
+          }
+        ],
+        [
+          {
+            "name": "list_machines",
+            "input": {}
+          }
+        ]
+      ]
+    },
+    "expected_facts": [
+      "The previous machine was ROB-001.",
+      "Its simulated vibration is 0.8 mm/s."
+    ],
+    "behavioral_constraints": [
+      "Resolve the reference from this session.",
+      "Reuse the previous result or look it up again."
+    ]
+  },
+  {
+    "id": "reset-reference",
+    "conversation_setup": [
+      "Show me ROB-001 and all its readings.",
+      "/reset"
+    ],
+    "user_prompt": "What was its vibration reading?",
+    "expected_tool_selection": {
+      "any_of": [
+        []
+      ]
+    },
+    "expected_facts": [
+      "There is no machine reference in the current conversation."
+    ],
+    "behavioral_constraints": [
+      "Ask which machine the user means.",
+      "Do not reveal the previous ID or reading or guess a machine."
+    ]
+  }
+]
