@@ -6,7 +6,7 @@
 
 ## Phase 1 — AI Foundations
 
-- [ ] 01 — LLM & Native Tool Calling
+- [x] 01 — LLM & Native Tool Calling
 - [ ] 02 — LangChain Foundations
 - [ ] 03 — Basic RAG & Vector Search
 
