@@ -1,42 +1,124 @@
 import runpy
-from unittest.mock import patch
+from collections.abc import Iterator
+from unittest.mock import MagicMock, call, patch
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from nexora_langchain.prompts import SYSTEM_PROMPT
 
 
-@pytest.mark.parametrize("structured", [False, True])
-def test_module_invocation(structured: bool, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.fixture
+def constructor() -> Iterator[MagicMock]:
     settings = {
         "AWS_REGION": " us-west-2 ",
         "BEDROCK_MODEL_ID": "test-model",
         "BEDROCK_MAX_TOKENS": "128",
     }
-    answer = "Vibration trends can warn of bearing wear."
-    response = AIMessage(
-        content=[{"type": "text", "text": answer}] if structured else answer,
+    with (
+        patch.dict("os.environ", settings, clear=True),
+        patch("nexora_langchain.model.ChatBedrockConverse") as factory,
+    ):
+        yield factory
+
+
+def test_interactive_session(constructor: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
+    name = HumanMessage(content="My name is Fred")
+    recall = HumanMessage(content="What's my name?")
+    status = HumanMessage(content="What is the current status of CNC-002?")
+    system = SystemMessage(content=SYSTEM_PROMPT)
+    hello = AIMessage(
+        content=[{"type": "text", "text": "Hello Fred."}],
         response_metadata={"stopReason": "end_turn"},
         usage_metadata={"input_tokens": 12, "output_tokens": 9, "total_tokens": 21},
     )
-
+    remembered = AIMessage(content="Fred.")
+    unknown = AIMessage(content="Current machine data is unavailable.")
+    invoke = constructor.return_value.invoke
+    invoke.side_effect = [hello, remembered, unknown, AIMessage(content="What is your name?")]
+    inputs = [
+        "",
+        "  ",
+        name.content,
+        recall.content,
+        status.content,
+        "/reset",
+        recall.content,
+        "/exit",
+    ]
     with (
-        patch.dict("os.environ", settings, clear=True),
-        patch("nexora_langchain.model.ChatBedrockConverse") as constructor,
-        patch("nexora_langchain.main.perf_counter", side_effect=[10.0, 10.125]),
+        patch("builtins.input", side_effect=inputs),
+        patch("nexora_langchain.main.perf_counter", side_effect=[10.0, 10.125] * 4),
     ):
-        constructor.return_value.invoke.return_value = response
         runpy.run_module("nexora_langchain", run_name="__main__")
 
     constructor.assert_called_once_with(model="test-model", region_name="us-west-2", max_tokens=128)
-    constructor.return_value.invoke.assert_called_once_with(
-        [HumanMessage(content="What is predictive maintenance in a manufacturing environment?")]
-    )
-    assert capsys.readouterr().out.splitlines() == [
-        f"Response Python type: {AIMessage}",
-        f"Generated text: {answer}",
-        f"Raw response content: {response.content!r}",
-        f"Response metadata: {response.response_metadata}",
-        f"Usage metadata: {response.usage_metadata}",
-        "Tool calls: []",
-        "Client-side execution duration: 0.125 s",
+    assert invoke.call_args_list == [
+        call([system, name]),
+        call([system, name, hello, recall]),
+        call([system, name, hello, recall, remembered, status]),
+        call([system, recall]),
     ]
+    output = capsys.readouterr().out
+    counts = [line.split("Messages: ")[1] for line in output.splitlines() if "Messages: " in line]
+    assert counts == ["3", "5", "7", "1", "3"]
+    assert "Nexora: Hello Fred." in output
+    assert "Input tokens: 12\nOutput tokens: 9\nTotal tokens: 21" in output
+    assert "Total tokens: unavailable" in output
+    assert output.count("Client-side execution duration: 0.125 s") == 4
+    assert "stopReason" not in output
+
+
+def test_failed_turn_is_discarded(
+    constructor: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    invoke = constructor.return_value.invoke
+    answer = AIMessage(content="First answer")
+    invoke.side_effect = [answer, RuntimeError("failure"), AIMessage(content="Recovered")]
+    with patch("builtins.input", side_effect=["First", "Failed", "Retry", "/exit"]):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    assert invoke.call_args_list[2] == call(
+        [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content="First"),
+            answer,
+            HumanMessage(content="Retry"),
+        ]
+    )
+    output = capsys.readouterr().out
+    assert "History unchanged" in output
+    assert "Nexora: Recovered" in output
+    assert "Messages: 5" in output
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])
+def test_input_interrupted(constructor: MagicMock, interrupt: type[BaseException]) -> None:
+    with patch("builtins.input", side_effect=["  ", interrupt]):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+    constructor.return_value.invoke.assert_not_called()
+
+
+def test_rapid_blank_input_stops_prompt_loop(
+    constructor: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch("builtins.input", side_effect=[""] * 5) as read,
+        patch("nexora_langchain.main.monotonic", return_value=1.0),
+    ):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    assert read.call_count == 5
+    assert "Repeated rapid blank input" in capsys.readouterr().out
+    constructor.return_value.invoke.assert_not_called()
+
+
+def test_ordinary_blank_lines_keep_session_open(constructor: MagicMock) -> None:
+    with (
+        patch("builtins.input", side_effect=[" "] * 6 + ["/exit"]) as read,
+        patch("nexora_langchain.main.monotonic", side_effect=range(13)),
+    ):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    assert read.call_count == 7
+    constructor.return_value.invoke.assert_not_called()

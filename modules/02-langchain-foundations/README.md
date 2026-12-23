@@ -1,43 +1,45 @@
 # Module 02 - LangChain Foundations
 
-## Phase 1 - One synchronous Bedrock invocation
+## Step 02 - Message abstractions and conversation history
 
-Nexora Manufacturing asks one question per run.
+The Nexora Manufacturing assistant answers follow-up questions in the user's
+language during one interactive session. It has no access to machine records
+or live telemetry. The [system prompt](src/nexora_langchain/prompts.py) directs it
+to acknowledge missing evidence and avoid unsupported health or safety claims.
 
-> What is predictive maintenance in a manufacturing environment?
+### From native Converse to LangChain
 
-### Learning objectives
+Module 01 builds Boto3 dictionaries and passes system instructions separately.
+Here, `ChatBedrockConverse` translates a single ordered list of messages into
+a Converse request and converts the reply back into an assistant message.
 
-- Follow a `HumanMessage` through `invoke()` to an `AIMessage`.
-- Compare the generated text with the message's underlying content and metadata.
-- Identify which parts of Module 01's native Converse call LangChain handles.
+| LangChain class | Purpose | Native Bedrock equivalent |
+| --- | --- | --- |
+| `BaseMessage` | Common type for the history list | Role-specific dictionaries in Module 01 |
+| `SystemMessage` | Instructions at index zero | Separate `system` parameter |
+| `HumanMessage` | One user question | Message with role `user` and content blocks |
+| `AIMessage` | Full reply with content, usage and response metadata | Assistant message and fields from the Converse response |
 
-### Architecture
+### How a turn works
 
-`__main__.py` calls `main()`, which loads validated settings from `config.py`
-and passes them to `create_model()` in `model.py`. The factory constructs
-`ChatBedrockConverse` from `langchain_aws`. The AWS SDK resolves credentials
-through its standard provider chain.
+1. `__main__.py` calls `main()`. The CLI loads Pydantic settings and creates
+   one model using `model.py` and the standard AWS credential chain.
+2. `Conversation` starts with one system message. The CLI adds the new
+   `HumanMessage` to a snapshot and calls `model.invoke(messages)` synchronously.
+3. On success, `append_turn()` stores the question and complete `AIMessage`
+   together. The CLI displays `response.text`. Keeping the full reply preserves
+   structured content and metadata for inspection.
+4. If the request fails, the CLI reports the error type and accepts another
+   question. The next request includes only previously completed turns and
+   the new question.
 
-Module 01 builds the Boto3 Converse request and reads the provider's response
-dictionary directly. Here the adapter translates LangChain messages to and
-from Converse. This reduces provider-specific parsing, while adding a
-translation step between the application and the AWS response.
+Deep copies protect stored messages and nested metadata from caller edits.
+Copying and resending the full history takes more work as the session grows.
+Longer sessions can increase input token usage and reach the model's context
+limit. History lives in memory until reset or exit.
 
-`main.py` passes a one-item list to `invoke()` and waits for the reply.
-The CLI prints the Python type and six details about the exchange.
-
-| Output | What to look for |
-| --- | --- |
-| Generated text | `response.text` extracts readable text from the message. |
-| Raw response content | `response.content` can be a string or a list of blocks. This is LangChain's representation after conversion from AWS. |
-| Response metadata | Provider details such as the stop reason and service metrics, when available. |
-| Usage metadata | Normalized token counts when the provider reports them. |
-| Tool calls | Expect an empty list because no tools are bound. |
-| Client-side execution duration | `perf_counter()` measures elapsed seconds around `invoke()`, including network and adapter work. Setup and printing are excluded. |
-
-Each run starts fresh. Phase 1 uses no conversation history, prompt templates,
-tools or agents. The application does not enable LangSmith tracing.
+See [STEPS.md](STEPS.md) for the first invocation measurements and the
+conversation exercise.
 
 ### Windows setup
 
@@ -71,7 +73,7 @@ uv run --locked pyright
 
 ### Live execution
 
-This command sends the question to Bedrock and may incur AWS charges. Use an
+Each question goes to Bedrock and may incur AWS charges. Use an
 AWS profile or other SDK credentials with permission to invoke the configured
 model in the selected region. Leave tracing disabled.
 
@@ -88,3 +90,22 @@ PowerShell session, run `$env:BEDROCK_MAX_TOKENS = "256"`.
 ```powershell
 uv run --locked python -m nexora_langchain
 ```
+
+Enter a question and press Enter. Try this sequence in one session.
+
+| Input | What to observe | Stored messages |
+| --- | --- | ---: |
+| My name is Fred | The assistant receives the name. | 3 |
+| What's my name? | The previous exchange supplies the name. | 5 |
+| What is the current status of CNC-002? | The assistant should acknowledge missing data. | 7 |
+| `/reset` | Only the original system prompt remains. | 1 |
+| What's my name? | The earlier name is absent from the request. | 3 |
+
+Blank lines and commands skip Bedrock. Use `/exit`, Ctrl+C or end-of-input to quit.
+If five consecutive blank lines each arrive in under 100 ms, the CLI exits
+with a diagnostic to prevent a runaway prompt loop.
+
+Each reply shows input, output and total tokens for that invocation, or
+`unavailable` when usage is missing. Client elapsed time covers `invoke()`,
+including network and adapter work. The message count includes the system
+prompt and both sides of every completed turn. Raw metadata stays off screen.
