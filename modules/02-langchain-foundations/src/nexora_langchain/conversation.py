@@ -1,13 +1,11 @@
 from copy import deepcopy
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-
-from nexora_langchain.prompts import SYSTEM_PROMPT
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 
 class Conversation:
     def __init__(self) -> None:
-        self._messages: list[BaseMessage] = [SystemMessage(content=SYSTEM_PROMPT)]
+        self._messages: list[BaseMessage] = []
 
     @property
     def messages(self) -> list[BaseMessage]:
@@ -21,4 +19,4 @@ class Conversation:
         self._messages.extend(deepcopy([question, answer]))
 
     def reset(self) -> None:
-        del self._messages[1:]
+        self._messages.clear()

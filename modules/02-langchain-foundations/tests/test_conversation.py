@@ -1,13 +1,11 @@
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from nexora_langchain.conversation import Conversation
-from nexora_langchain.prompts import SYSTEM_PROMPT
 
 
 def test_history_and_reset() -> None:
     conversation = Conversation()
-    system = SystemMessage(content=SYSTEM_PROMPT)
-    assert conversation.messages == [system]
+    assert conversation.messages == []
 
     question = HumanMessage(content="What is predictive maintenance?")
     answer = AIMessage(
@@ -20,16 +18,16 @@ def test_history_and_reset() -> None:
     reply = AIMessage(content="Vibration over time.")
     conversation.append_turn(question, answer)
     conversation.append_turn(follow_up, reply)
-    assert conversation.messages == [system, question, answer, follow_up, reply]
+    assert conversation.messages == [question, answer, follow_up, reply]
 
     snapshot = conversation.messages
     snapshot[0].content = "changed"
-    snapshot[2].response_metadata["metrics"]["latencyMs"].clear()
+    snapshot[1].response_metadata["metrics"]["latencyMs"].clear()
     snapshot.clear()
-    assert conversation.messages == [system, question, answer, follow_up, reply]
+    assert conversation.messages == [question, answer, follow_up, reply]
     answer.response_metadata.clear()
-    assert conversation.messages[2].response_metadata == {"metrics": {"latencyMs": [200]}}
+    assert conversation.messages[1].response_metadata == {"metrics": {"latencyMs": [200]}}
 
     conversation.reset()
-    assert conversation.messages == [system]
-    assert len(conversation) == 1
+    assert conversation.messages == []
+    assert len(conversation) == 0

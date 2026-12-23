@@ -22,6 +22,18 @@ def constructor() -> Iterator[MagicMock]:
         yield factory
 
 
+@pytest.mark.parametrize("terminal, expected", [(True, "\033[1;96mYou:\033[0m "), (False, "You: ")])
+def test_input_prompt(constructor: MagicMock, terminal: bool, expected: str) -> None:
+    with (
+        patch("sys.stdout.isatty", return_value=terminal),
+        patch("builtins.input", return_value="/exit") as read,
+    ):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    read.assert_called_once_with(expected)
+    constructor.return_value.invoke.assert_not_called()
+
+
 def test_interactive_session(constructor: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
     name = HumanMessage(content="My name is Fred")
     recall = HumanMessage(content="What's my name?")
@@ -60,8 +72,17 @@ def test_interactive_session(constructor: MagicMock, capsys: pytest.CaptureFixtu
         call([system, recall]),
     ]
     output = capsys.readouterr().out
-    counts = [line.split("Messages: ")[1] for line in output.splitlines() if "Messages: " in line]
-    assert counts == ["3", "5", "7", "1", "3"]
+    assert [line for line in output.splitlines() if "messages" in line] == [
+        "History messages: 0 before, 2 after",
+        "Prompt messages sent: 2",
+        "History messages: 2 before, 4 after",
+        "Prompt messages sent: 4",
+        "History messages: 4 before, 6 after",
+        "Prompt messages sent: 6",
+        "Conversation reset. History messages: 0",
+        "History messages: 0 before, 2 after",
+        "Prompt messages sent: 2",
+    ]
     assert "Nexora: Hello Fred." in output
     assert "Input tokens: 12\nOutput tokens: 9\nTotal tokens: 21" in output
     assert "Total tokens: unavailable" in output
@@ -89,7 +110,8 @@ def test_failed_turn_is_discarded(
     output = capsys.readouterr().out
     assert "History unchanged" in output
     assert "Nexora: Recovered" in output
-    assert "Messages: 5" in output
+    assert "History messages: 2 before, 4 after" in output
+    assert output.count("Prompt messages sent: 4") == 1
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])

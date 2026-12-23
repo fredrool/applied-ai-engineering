@@ -9,8 +9,8 @@ Build a conversational assistant for Nexora Manufacturing with LangChain and Ama
 Use **Phase** for a group of modules in the roadmap and **Step** for a task within this module. Check off each step after verifying its acceptance criteria.
 
 - [x] Step 01 — Project Scaffolding & First Invocation
-- [ ] Step 02 — Message Abstractions & Conversation History
-- [ ] Step 03 — Prompt Templates
+- [x] Step 02 — Message Abstractions & Conversation History
+- [x] Step 03 — Prompt Templates
 - [ ] Step 04 — Runnables & LCEL
 - [ ] Step 05 — Structured Outputs
 - [ ] Step 06 — Tool Definitions & Binding

@@ -1,6 +1,6 @@
 # Module 02 - LangChain Foundations
 
-## Step 02 - Message abstractions and conversation history
+## Step 03 - Prompt templates
 
 The Nexora Manufacturing assistant answers follow-up questions in the user's
 language during one interactive session. It has no access to machine records
@@ -20,18 +20,31 @@ a Converse request and converts the reply back into an assistant message.
 | `HumanMessage` | One user question | Message with role `user` and content blocks |
 | `AIMessage` | Full reply with content, usage and response metadata | Assistant message and fields from the Converse response |
 
+### Stored history and rendered prompts
+
+`Conversation` stores completed pairs of human and assistant messages in memory.
+It starts empty. The reusable `ChatPromptTemplate` in [prompts.py](src/nexora_langchain/prompts.py)
+defines the order of messages for each request.
+
+1. The template supplies one `SystemMessage` with Nexora's instructions.
+2. `MessagesPlaceholder("history")` inserts the previous messages in order,
+   preserving their roles and metadata. An empty list adds no messages.
+3. The human template fills `{user_input}` with the current question.
+
+`prompt.format_messages(history=history, user_input=text)` renders a fresh
+list locally. You can inspect that list without creating an AWS client.
+
 ### How a turn works
 
 1. `__main__.py` calls `main()`. The CLI loads Pydantic settings and creates
    one model using `model.py` and the standard AWS credential chain.
-2. `Conversation` starts with one system message. The CLI adds the new
-   `HumanMessage` to a snapshot and calls `model.invoke(messages)` synchronously.
+2. The CLI renders the prompt using a history snapshot and calls
+   `model.invoke(messages)` synchronously.
 3. On success, `append_turn()` stores the question and complete `AIMessage`
    together. The CLI displays `response.text`. Keeping the full reply preserves
    structured content and metadata for inspection.
 4. If the request fails, the CLI reports the error type and accepts another
-   question. The next request includes only previously completed turns and
-   the new question.
+   question. The next prompt uses the same completed history and the new input.
 
 Deep copies protect stored messages and nested metadata from caller edits.
 Copying and resending the full history takes more work as the session grows.
@@ -93,13 +106,19 @@ uv run --locked python -m nexora_langchain
 
 Enter a question and press Enter. Try this sequence in one session.
 
-| Input | What to observe | Stored messages |
-| --- | --- | ---: |
-| My name is Fred | The assistant receives the name. | 3 |
-| What's my name? | The previous exchange supplies the name. | 5 |
-| What is the current status of CNC-002? | The assistant should acknowledge missing data. | 7 |
-| `/reset` | Only the original system prompt remains. | 1 |
-| What's my name? | The earlier name is absent from the request. | 3 |
+| Input | History before | Prompt sent | History after |
+| --- | ---: | ---: | ---: |
+| My name is Fred | 0 | 2 | 2 |
+| What's my name? | 2 | 4 | 4 |
+| What is the current status of CNC-002? | 4 | 6 | 6 |
+| `/reset` | 6 | No request | 0 |
+| What's my name? | 0 | 2 | 2 |
+
+The prompt and updated history have equal lengths for different reasons.
+The prompt adds the system instructions and the current question to prior
+history. A successful turn adds the question and reply to prior history.
+After reset the template still supplies Nexora's instructions, but the name
+is gone.
 
 Blank lines and commands skip Bedrock. Use `/exit`, Ctrl+C or end-of-input to quit.
 If five consecutive blank lines each arrive in under 100 ms, the CLI exits
@@ -107,5 +126,4 @@ with a diagnostic to prevent a runaway prompt loop.
 
 Each reply shows input, output and total tokens for that invocation, or
 `unavailable` when usage is missing. Client elapsed time covers `invoke()`,
-including network and adapter work. The message count includes the system
-prompt and both sides of every completed turn. Raw metadata stays off screen.
+including network and adapter work. Raw metadata stays off screen.

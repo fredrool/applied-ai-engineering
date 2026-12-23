@@ -1,3 +1,4 @@
+import sys
 from time import monotonic, perf_counter
 
 from langchain_core.messages import HumanMessage
@@ -5,6 +6,7 @@ from langchain_core.messages import HumanMessage
 from nexora_langchain.config import load_config
 from nexora_langchain.conversation import Conversation
 from nexora_langchain.model import create_model
+from nexora_langchain.prompts import prompt
 
 
 def main() -> None:
@@ -19,10 +21,11 @@ def run_chat() -> None:
     conversation = Conversation()
     print("Nexora Manufacturing | /reset clears history | /exit quits")
 
+    input_prompt = "\033[1;96mYou:\033[0m " if sys.stdout.isatty() else "You: "
     fast_blanks = 0
     while True:
         prompt_start = monotonic()
-        text = input("You: ").strip()
+        text = input(input_prompt).strip()
         if not text:
             # A terminal feeding blank lines continuously can flood the screen.
             fast_blanks = fast_blanks + 1 if monotonic() - prompt_start < 0.1 else 0
@@ -35,12 +38,14 @@ def run_chat() -> None:
             return
         if text == "/reset":
             conversation.reset()
-            print(f"Conversation reset. Messages: {len(conversation)}")
+            print(f"Conversation reset. History messages: {len(conversation)}")
             continue
 
-        question = HumanMessage(content=text)
-        messages = conversation.messages
-        messages.append(question)
+        history = conversation.messages
+        messages = prompt.format_messages(history=history, user_input=text)
+        question = messages[-1]
+        if not isinstance(question, HumanMessage):
+            raise TypeError("The prompt must end with a human message.")
         start = perf_counter()
         try:
             response = model.invoke(messages)
@@ -56,4 +61,5 @@ def run_chat() -> None:
         print(f"Output tokens: {usage['output_tokens'] if usage else 'unavailable'}")
         print(f"Total tokens: {usage['total_tokens'] if usage else 'unavailable'}")
         print(f"Client-side execution duration: {duration:.3f} s")
-        print(f"Messages: {len(conversation)}")
+        print(f"History messages: {len(history)} before, {len(conversation)} after")
+        print(f"Prompt messages sent: {len(messages)}")
