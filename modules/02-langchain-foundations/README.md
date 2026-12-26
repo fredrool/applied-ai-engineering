@@ -1,6 +1,6 @@
 # Module 02 - LangChain Foundations
 
-## Step 03 - Prompt templates
+## Step 04 - Runnables and LCEL
 
 The Nexora Manufacturing assistant answers follow-up questions in the user's
 language during one interactive session. It has no access to machine records
@@ -34,12 +34,38 @@ defines the order of messages for each request.
 `prompt.format_messages(history=history, user_input=text)` renders a fresh
 list locally. You can inspect that list without creating an AWS client.
 
+### How the chain works
+
+A LangChain `Runnable` is a component with a common execution interface.
+For a single synchronous request, call `invoke(input)`. LangChain Expression
+Language (LCEL) uses Python's `|` operator to connect compatible components.
+
+```python
+chain = prompt | model
+response = chain.invoke({"history": history, "user_input": text})
+```
+
+The first line builds a `RunnableSequence`. The second line runs it, passing
+each component's output directly to the next component.
+
+| Component | Input in this application | Output |
+| --- | --- | --- |
+| `ChatPromptTemplate` | Dictionary with `history` (list of messages) and `user_input` (string) | `ChatPromptValue` containing the ordered messages |
+| `ChatBedrockConverse` | `ChatPromptValue` | `AIMessage` |
+| `StrOutputParser` (test only) | `AIMessage` | `str` |
+
+The [parser test](tests/test_output_parser.py) passes the same mocked reply
+to `StrOutputParser().invoke(message)` without a second model call. A string
+is convenient for display, but it carries no usage counts, response metadata
+or tool calls. The main chain ends at the model so the CLI can display
+`response.text` and keep the complete message in history.
+
 ### How a turn works
 
 1. `__main__.py` calls `main()`. The CLI loads Pydantic settings and creates
    one model using `model.py` and the standard AWS credential chain.
-2. The CLI renders the prompt using a history snapshot and calls
-   `model.invoke(messages)` synchronously.
+2. `run_chat()` builds the sequence once before the input loop. Only the
+   history snapshot and question change on each call to `chain.invoke()`.
 3. On success, `append_turn()` stores the question and complete `AIMessage`
    together. The CLI displays `response.text`. Keeping the full reply preserves
    structured content and metadata for inspection.
@@ -114,6 +140,9 @@ Enter a question and press Enter. Try this sequence in one session.
 | `/reset` | 6 | No request | 0 |
 | What's my name? | 0 | 2 | 2 |
 
+The CLI calculates the prompt count as `len(history) + 2` before each request.
+This avoids rendering twice. The formula assumes the template adds exactly
+one system message and one human message. Revisit it if the template changes.
 The prompt and updated history have equal lengths for different reasons.
 The prompt adds the system instructions and the current question to prior
 history. A successful turn adds the question and reply to prior history.
@@ -125,5 +154,5 @@ If five consecutive blank lines each arrive in under 100 ms, the CLI exits
 with a diagnostic to prevent a runaway prompt loop.
 
 Each reply shows input, output and total tokens for that invocation, or
-`unavailable` when usage is missing. Client elapsed time covers `invoke()`,
-including network and adapter work. Raw metadata stays off screen.
+`unavailable` when usage is missing. Client elapsed time covers `chain.invoke()`,
+including prompt rendering, network and adapter work. Raw metadata stays off screen.

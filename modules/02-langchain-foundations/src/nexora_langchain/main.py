@@ -18,6 +18,7 @@ def main() -> None:
 
 def run_chat() -> None:
     model = create_model(load_config())
+    chain = prompt | model
     conversation = Conversation()
     print("Nexora Manufacturing | /reset clears history | /exit quits")
 
@@ -42,19 +43,17 @@ def run_chat() -> None:
             continue
 
         history = conversation.messages
-        messages = prompt.format_messages(history=history, user_input=text)
-        question = messages[-1]
-        if not isinstance(question, HumanMessage):
-            raise TypeError("The prompt must end with a human message.")
+        # The template adds one system message and one current human message.
+        prompt_count = len(history) + 2
         start = perf_counter()
         try:
-            response = model.invoke(messages)
+            response = chain.invoke({"history": history, "user_input": text})
         except Exception as error:
             print(f"Request failed ({type(error).__name__}). History unchanged. Please try again.")
             continue
         duration = perf_counter() - start
 
-        conversation.append_turn(question, response)
+        conversation.append_turn(HumanMessage(content=text), response)
         usage = response.usage_metadata
         print(f"Nexora: {response.text}")
         print(f"Input tokens: {usage['input_tokens'] if usage else 'unavailable'}")
@@ -62,4 +61,4 @@ def run_chat() -> None:
         print(f"Total tokens: {usage['total_tokens'] if usage else 'unavailable'}")
         print(f"Client-side execution duration: {duration:.3f} s")
         print(f"History messages: {len(history)} before, {len(conversation)} after")
-        print(f"Prompt messages sent: {len(messages)}")
+        print(f"Prompt messages sent: {prompt_count}")
