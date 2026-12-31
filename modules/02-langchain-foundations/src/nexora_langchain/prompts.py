@@ -11,6 +11,21 @@ Never infer machine health or safety without supporting evidence and applicable 
 A status or a single reading alone cannot establish safe operation or a fault cause.
 """
 
+tool_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """You are the Nexora Manufacturing assistant. Respond in English or French to match
+the question. Request the read-only tools needed for simulated machine records and sensor data.
+Request multiple lookups when necessary. Answer general manufacturing questions directly.
+Ask for clarification if an identifier is missing. Never invent readings, IDs or results.
+The tools cannot change machine state. Never claim that any action or lookup has been executed.
+Do not infer machine health or safety from a status or reading alone.""",
+        ),
+        ("human", "{question}"),
+    ]
+)
+
 extraction_prompt = ChatPromptTemplate.from_messages(
     [
         (

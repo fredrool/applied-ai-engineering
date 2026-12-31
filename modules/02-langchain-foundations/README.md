@@ -1,11 +1,59 @@
 # Module 02 - LangChain Foundations
 
-## Step 05 - Structured outputs
+## Step 06 - Tool definitions and binding
 
 The Nexora Manufacturing assistant answers follow-up questions in the user's
-language during one interactive session. It has no access to machine records
+language during one interactive session. Normal chat has no access to machine records
 or live telemetry. The [system prompt](src/nexora_langchain/prompts.py) directs it
 to acknowledge missing evidence and avoid unsupported health or safety claims.
+
+### Inspect tool definitions and selection
+
+Run these commands at the CLI prompt. Only the first command is local.
+
+```text
+/tools-schema
+/tools What is predictive maintenance?
+/tools Quelle est la température de CNC-002 ?
+/tools Which machines are in FAULT?
+/tools Compare the vibration of ROB-001 and CNC-003.
+```
+
+`/tools-schema` prints each tool's Python type, name, description and generated
+input JSON Schema. The `@tool` decorator wraps each typed function as a
+`StructuredTool`. LangChain uses the function name and docstring to describe
+the operation. Pydantic derives input fields from the signature, including
+the ID pattern and allowed status values. No provider schema is maintained by hand.
+
+| Tool | Direct invocation result in offline tests |
+| --- | --- |
+| `get_machine_status(machine_id)` | One record or an explicit `found: false` with the normalized ID |
+| `list_machines()` | All five simulated records |
+| `get_machines_by_status(status)` | Records matching RUNNING, MAINTENANCE, FAULT or IDLE |
+
+[machines.py](src/nexora_langchain/machines.py) holds the frozen Pydantic records,
+in-memory repository and service. It has no LangChain imports. The service
+validates identifiers and statuses independently. The wrappers in
+[tools.py](src/nexora_langchain/tools.py) return JSON-compatible data marked
+`simulated: true`. The fields `temperature_c` and `vibration_mm_s` use °C and mm/s.
+
+```python
+model_with_tools = model.bind_tools(MACHINE_TOOLS)
+inspection_chain = tool_prompt | model_with_tools
+```
+
+Binding returns a Runnable configured with the tool definitions. It leaves
+tool selection automatic. Each nonempty `/tools` question makes one model
+request without reading or changing chat history. The model can return text,
+zero or more requests, or both. The adapter maps a Bedrock `toolUse` block
+to an entry in `AIMessage.tool_calls` with `name`, `args` (from `input`),
+`id` (from `toolUseId`) and `type` set to `tool_call`.
+
+The CLI displays parsed requests and reports `invalid_tool_calls` separately.
+Parsing a request does not validate its arguments against the business rules.
+The CLI stops after inspection. It never dispatches requests, returns records
+to the model or sends a follow-up call. Direct tool tests exercise the local
+service separately from model selection.
 
 ### Extract a machine query
 
@@ -27,7 +75,7 @@ Parsed type: MachineQuery
 }
 ```
 
-The CLI builds two LCEL chains once per session using the same configured model.
+The CLI builds three LCEL chains once per session using the same configured model.
 Chat uses `prompt | model`. Extraction runs independently with just the question.
 
 ```python
@@ -213,8 +261,8 @@ history. A successful turn adds the question and reply to prior history.
 After reset the template still supplies Nexora's instructions, but the name
 is gone.
 
-Blank lines, `/reset`, `/exit` and empty extraction requests skip Bedrock.
-Each nonempty `/extract` request uses Bedrock and may incur charges.
+Blank lines, `/reset`, `/exit`, `/tools-schema` and empty commands skip Bedrock.
+Nonempty `/extract` and `/tools` requests use Bedrock and may incur charges.
 Use `/exit`, Ctrl+C or end-of-input to quit.
 If five consecutive blank lines each arrive in under 100 ms, the CLI exits
 with a diagnostic to prevent a runaway prompt loop.

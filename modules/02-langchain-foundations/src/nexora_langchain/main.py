@@ -1,3 +1,4 @@
+import json
 import sys
 from time import monotonic, perf_counter
 
@@ -8,8 +9,9 @@ from pydantic import ValidationError
 from nexora_langchain.config import load_config
 from nexora_langchain.conversation import Conversation
 from nexora_langchain.model import create_model
-from nexora_langchain.prompts import extraction_prompt, prompt
+from nexora_langchain.prompts import extraction_prompt, prompt, tool_prompt
 from nexora_langchain.schemas import MachineQuery
+from nexora_langchain.tools import MACHINE_TOOLS, input_schema
 
 
 def print_metrics(raw: AIMessage | None, duration: float) -> None:
@@ -51,6 +53,36 @@ def run_extraction(chain: Runnable, question: str) -> None:
     print_metrics(raw if isinstance(raw, AIMessage) else None, duration)
 
 
+def print_tool_schemas() -> None:
+    for item in MACHINE_TOOLS:
+        print(f"Python type: {type(item)}")
+        print(f"Name: {item.name}")
+        print(f"Description: {item.description}")
+        print(json.dumps(input_schema(item), indent=2))
+
+
+def inspect_tools(chain: Runnable, question: str) -> None:
+    start = perf_counter()
+    try:
+        response = chain.invoke({"question": question})
+    except Exception as error:
+        print(f"Tool inspection failed ({type(error).__name__}). No tools were executed.")
+        return
+    duration = perf_counter() - start
+
+    if response.text:
+        print(f"Nexora: {response.text}")
+    print(f"Requested tools: {len(response.tool_calls)}")
+    for request in response.tool_calls:
+        print(json.dumps(request, indent=2, ensure_ascii=False))
+    if response.invalid_tool_calls:
+        print(f"Invalid tool calls: {len(response.invalid_tool_calls)}")
+        for invalid in response.invalid_tool_calls:
+            print(json.dumps(invalid, indent=2, ensure_ascii=False))
+    print("Inspection only. Tools were NOT executed.")
+    print_metrics(response, duration)
+
+
 def main() -> None:
     try:
         run_chat()
@@ -63,8 +95,11 @@ def run_chat() -> None:
     chain = prompt | model
     structured_model = model.with_structured_output(MachineQuery, include_raw=True)
     extraction_chain = extraction_prompt | structured_model
+    model_with_tools = model.bind_tools(MACHINE_TOOLS)
+    inspection_chain = tool_prompt | model_with_tools
     conversation = Conversation()
-    print("Nexora Manufacturing | /extract <question> | /reset clears history | /exit quits")
+    print("Nexora Manufacturing | /reset clears history | /exit quits")
+    print("/extract <question> | /tools <question> inspects requests | /tools-schema lists schemas")
 
     input_prompt = "\033[1;96mYou:\033[0m " if sys.stdout.isatty() else "You: "
     fast_blanks = 0
@@ -87,11 +122,16 @@ def run_chat() -> None:
             continue
 
         command, *args = text.split(maxsplit=1)
-        if command == "/extract":
-            if args:
-                run_extraction(extraction_chain, args[0])
+        if command == "/tools-schema":
+            print_tool_schemas()
+            continue
+        if command in {"/extract", "/tools"}:
+            if not args:
+                print(f"Usage: {command} <question>")
+            elif command == "/tools":
+                inspect_tools(inspection_chain, args[0])
             else:
-                print("Usage: /extract <question>")
+                run_extraction(extraction_chain, args[0])
             continue
 
         history = conversation.messages

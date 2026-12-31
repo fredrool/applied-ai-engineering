@@ -13,7 +13,7 @@ Use **Phase** for a group of modules in the roadmap and **Step** for a task with
 - [x] Step 03 — Prompt Templates
 - [x] Step 04 — Runnables & LCEL
 - [x] Step 05 — Structured Outputs
-- [ ] Step 06 — Tool Definitions & Binding
+- [x] Step 06 — Tool Definitions & Binding
 - [ ] Step 07 — Agent Orchestration
 - [ ] Step 08 — Middleware & Error Handling
 - [ ] Step 09 — Observability & Callbacks
