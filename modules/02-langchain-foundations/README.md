@@ -1,11 +1,75 @@
 # Module 02 - LangChain Foundations
 
-## Step 04 - Runnables and LCEL
+## Step 05 - Structured outputs
 
 The Nexora Manufacturing assistant answers follow-up questions in the user's
 language during one interactive session. It has no access to machine records
 or live telemetry. The [system prompt](src/nexora_langchain/prompts.py) directs it
 to acknowledge missing evidence and avoid unsupported health or safety claims.
+
+### Extract a machine query
+
+Use `/extract <question>` in the interactive CLI for a single English or French
+question. The command extracts what the user asked for without looking up a
+machine or reporting a reading. An empty command prints usage locally.
+
+```text
+/extract Quelle est la température de cnc-002 ?
+```
+
+Expected output before the token counts and elapsed time
+
+```text
+Parsed type: MachineQuery
+{
+  "machine_id": "CNC-002",
+  "measurement": "temperature"
+}
+```
+
+The CLI builds two LCEL chains once per session using the same configured model.
+Chat uses `prompt | model`. Extraction runs independently with just the question.
+
+```python
+structured_model = model.with_structured_output(MachineQuery, include_raw=True)
+extraction_chain = extraction_prompt | structured_model
+result = extraction_chain.invoke({"question": question})
+```
+
+The [Pydantic contract](src/nexora_langchain/schemas.py) supplies field descriptions,
+the ID pattern and the allowed measurement values for JSON Schema generation.
+At runtime Pydantic rejects extra fields and invalid values, uppercases valid IDs
+and defaults omitted fields to `None`. A valid object with two nulls represents
+unknown information. A missing parsed object is an extraction failure.
+
+| Result field | Purpose |
+| --- | --- |
+| `raw` | Original LangChain `AIMessage`, including `usage_metadata`, `response_metadata` and tool calls |
+| `parsed` | Validated `MachineQuery` when parsing succeeds |
+| `parsing_error` | Captured parsing or validation exception when available |
+
+The CLI reports failures and displays usage when the raw reply is available.
+An invocation exception can occur before any reply arrives. Neither outcome
+reads or updates chat history.
+
+With the default Claude Haiku 4.5 profile, `langchain-aws` 1.10.4 sends
+`MachineQuery` as a tool schema through Converse's `toolConfig`. The adapter
+parses the returned arguments. No application tool runs. The adapter has a
+separate native `method="json_schema"` path using `outputConfig`.
+
+### Semantic checks for a future live run
+
+These are expected interpretations. Offline tests check validation, routing and
+the adapter's handling of simulated replies. Only a model evaluation can check
+how often it selects the right values. For example, `ROB-002` passes the format
+check even if the question names `ROB-001`. The schema cannot establish existence.
+
+| Question | Expected machine ID | Expected measurement |
+| --- | --- | --- |
+| What is the vibration of ROB-001? | ROB-001 | vibration |
+| What is its temperature? | null | temperature |
+| Quel est l'état de CNC-001 et CNC-002 ? | null | status |
+| Tell me about PKG-001. | PKG-001 | null |
 
 ### From native Converse to LangChain
 
@@ -99,9 +163,9 @@ Activation is optional.
 
 ### Offline validation
 
-After setup, the tests need no network access or AWS credentials. They replace
-the model constructor before any AWS client is created and supply real
-`AIMessage` objects as mock replies. A fixed clock makes the duration repeatable.
+After setup, the tests need no network access or AWS credentials. CLI tests use
+Runnable doubles. The adapter test injects mock AWS clients into the real
+LangChain integration and checks the request and response parsing offline.
 
 ```powershell
 uv run --locked python -m pytest -v
@@ -149,7 +213,9 @@ history. A successful turn adds the question and reply to prior history.
 After reset the template still supplies Nexora's instructions, but the name
 is gone.
 
-Blank lines and commands skip Bedrock. Use `/exit`, Ctrl+C or end-of-input to quit.
+Blank lines, `/reset`, `/exit` and empty extraction requests skip Bedrock.
+Each nonempty `/extract` request uses Bedrock and may incur charges.
+Use `/exit`, Ctrl+C or end-of-input to quit.
 If five consecutive blank lines each arrive in under 100 ms, the CLI exits
 with a diagnostic to prevent a runaway prompt loop.
 

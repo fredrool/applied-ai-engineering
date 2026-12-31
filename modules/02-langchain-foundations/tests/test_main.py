@@ -1,14 +1,16 @@
 import runpy
 from collections.abc import Iterator
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
+from pydantic import ValidationError
 
 from nexora_langchain.prompts import SYSTEM_PROMPT
+from nexora_langchain.schemas import MachineQuery
 
 
 @pytest.fixture
@@ -16,10 +18,18 @@ def invoke() -> MagicMock:
     return MagicMock()
 
 
+@pytest.fixture
+def extract() -> MagicMock:
+    return MagicMock()
+
+
 @pytest.fixture(autouse=True)
-def constructor(invoke: MagicMock) -> Iterator[MagicMock]:
+def constructor(invoke: MagicMock, extract: MagicMock) -> Iterator[MagicMock]:
     def fake_model(value: ChatPromptValue) -> AIMessage:
         return invoke(value.to_messages())
+
+    def fake_extraction(value: ChatPromptValue) -> dict:
+        return extract(value.to_messages())
 
     settings = {
         "AWS_REGION": " us-west-2 ",
@@ -30,8 +40,84 @@ def constructor(invoke: MagicMock) -> Iterator[MagicMock]:
         patch.dict("os.environ", settings, clear=True),
         patch("nexora_langchain.model.ChatBedrockConverse") as factory,
     ):
-        factory.return_value = RunnableLambda(fake_model)
-        yield factory
+        model = RunnableLambda(fake_model)
+        factory.return_value = model
+        with patch.object(
+            model,
+            "with_structured_output",
+            create=True,
+            return_value=RunnableLambda(fake_extraction),
+        ) as bind:
+            yield factory
+            bind.assert_called_once_with(MachineQuery, include_raw=True)
+
+
+def test_extraction_between_chat_turns(
+    invoke: MagicMock, extract: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = AIMessage(content="Hello Fred.")
+    invoke.side_effect = [first, AIMessage(content="Fred.")]
+    question = "Quelle est la vibration de rob-001 ?"
+    query = MachineQuery(machine_id="ROB-001", measurement="vibration")
+    raw = AIMessage(
+        content="", usage_metadata={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35}
+    )
+    extract.return_value = {"raw": raw, "parsed": query, "parsing_error": None}
+    inputs = ["I'm Fred", f"/extract {question}", "My name?", "/exit"]
+    with (
+        patch("builtins.input", side_effect=inputs),
+        patch("nexora_langchain.main.perf_counter", side_effect=[1, 2, 3, 3.25, 4, 5]),
+    ):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    extract.assert_called_once()
+    system, human = extract.call_args.args[0]
+    assert isinstance(system, SystemMessage)
+    assert human == HumanMessage(content=question)
+    assert invoke.call_count == 2
+    assert invoke.call_args.args[0] == [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content="I'm Fred"),
+        first,
+        HumanMessage(content="My name?"),
+    ]
+    output = capsys.readouterr().out
+    assert f"Parsed type: MachineQuery\n{query.model_dump_json(indent=2)}" in output
+    assert "Input tokens: 30\nOutput tokens: 5\nTotal tokens: 35" in output
+    assert "Client-side execution duration: 0.250 s" in output
+
+
+def test_extraction_errors_and_empty_input(
+    invoke: MagicMock, extract: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(ValidationError) as invalid:
+        MachineQuery(machine_id="bad")
+    extract.side_effect = [
+        {"parsed": None, "parsing_error": invalid.value},
+        {"parsed": None, "parsing_error": ValueError("bad output")},
+        {"parsed": None, "parsing_error": None},
+        RuntimeError("offline"),
+        {"parsed": MachineQuery(), "parsing_error": None},
+    ]
+    inputs = ["/extract  ", *(["/extract What is its temperature?"] * 5), "/exit"]
+    with (
+        patch("builtins.input", side_effect=inputs),
+        patch("nexora_langchain.main.Conversation.messages", new_callable=PropertyMock) as history,
+        patch("nexora_langchain.main.Conversation.append_turn") as append,
+    ):
+        runpy.run_module("nexora_langchain", run_name="__main__")
+
+    invoke.assert_not_called()
+    assert extract.call_count == 5
+    history.assert_not_called()
+    append.assert_not_called()
+    output = capsys.readouterr().out
+    assert "Usage: /extract <question>" in output
+    assert "failed validation" in output
+    assert "Could not parse extraction" in output
+    assert "Missing parsed MachineQuery" in output
+    assert "Extraction request failed (RuntimeError)" in output
+    assert output.count("Parsed type: MachineQuery") == 1
 
 
 @pytest.mark.parametrize("terminal, expected", [(True, "\033[1;96mYou:\033[0m "), (False, "You: ")])
