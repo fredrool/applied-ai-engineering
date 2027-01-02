@@ -14,7 +14,7 @@ Use **Phase** for a group of modules in the roadmap and **Step** for a task with
 - [x] Step 04 — Runnables & LCEL
 - [x] Step 05 — Structured Outputs
 - [x] Step 06 — Tool Definitions & Binding
-- [ ] Step 07 — Agent Orchestration
+- [x] Step 07 — Agent Orchestration
 - [ ] Step 08 — Middleware & Error Handling
 - [ ] Step 09 — Observability & Callbacks
 - [ ] Step 10 — Evaluation & Architecture Comparison

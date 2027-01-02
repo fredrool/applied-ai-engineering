@@ -1,11 +1,84 @@
 # Module 02 - LangChain Foundations
 
-## Step 06 - Tool definitions and binding
+## Step 07 - Agent orchestration
 
 The Nexora Manufacturing assistant answers follow-up questions in the user's
 language during one interactive session. Normal chat has no access to machine records
 or live telemetry. The [system prompt](src/nexora_langchain/prompts.py) directs it
 to acknowledge missing evidence and avoid unsupported health or safety claims.
+
+### Run the agent
+
+In the interactive CLI, prefix **each** agent question with `/agent`.
+These examples use the local simulated dataset. Each agent turn can make
+multiple billable Bedrock calls.
+
+```text
+/agent Look up PKG-001 and CNC-002 individually. Compare their statuses.
+/agent Quelle est la température de la deuxième machine ?
+/reset
+/agent Quelle est la température de la deuxième machine ?
+```
+
+Expect IDLE for PKG-001 and MAINTENANCE for CNC-002. After reset, the last
+question lacks a reference and should prompt a clarification. These are
+examples for live evaluation. Offline tests script the model's choices.
+
+| Input | Behavior | History |
+| --- | --- | --- |
+| Plain question | One chat invocation without tools | Chat only |
+| `/agent <question>` | Automatically runs requested read-only tools and returns an answer | Agent only |
+| `/tools <question>` | Shows requests without executing them | Stateless |
+| `/extract <question>` | Extracts a typed machine query | Stateless |
+| `/tools-schema` | Prints schemas locally | Stateless |
+| `/reset` | Clears both histories locally | Both |
+
+### What the graph does
+
+[main.py](src/nexora_langchain/main.py) calls `create_agent` once with the
+original unbound chat model, `MACHINE_TOOLS` and the agent system prompt.
+It returns a compiled LangGraph graph. One call to `invoke()` can run the
+model several times before returning a state dictionary containing `messages`.
+
+```mermaid
+flowchart LR
+    H[History plus new question] --> M[Model]
+    M -->|Tool requests| T[Execute registered tools]
+    T -->|ToolMessages| M
+    M -->|Final answer| S[Return state]
+```
+
+The model can request several tools together or ask for more after seeing
+results. Each `ToolMessage.tool_call_id` matches the original request's
+`id`, so callers can associate results with requests in any order.
+Module 01 handled the Converse loop, dispatch and result formatting in Python.
+Here LangChain and LangGraph handle those tasks. The application supplies the
+tools, validates domain inputs, manages session history and displays the trace.
+
+### History, trace and metrics
+
+[agent.py](src/nexora_langchain/agent.py) passes a copy of the completed agent
+history plus one new human message. The graph supplies the system prompt
+on model calls. It stays outside stored history. On success the complete
+returned message list replaces the old list, retaining intermediate requests,
+tool results and the final reply. No checkpointer or persistent storage is used.
+
+Only messages beyond the previous history length contribute to the trace.
+Each new `AIMessage` counts as one model invocation. Its tool calls count as
+requests, and each `ToolMessage` counts as one result. Two lookups in a single
+batch followed by an answer therefore produce two invocations, two requests
+and two results. Two successive lookup rounds usually take three invocations.
+
+The CLI sums each token field from new AI messages. If any usage record is
+missing, it reports how many are missing and marks the totals unavailable.
+Input token usage includes context sent again on each call. Elapsed time
+covers the whole graph invocation, including tool execution. The trace omits
+intermediate model text, reasoning blocks and provider metadata.
+
+The temporary recursion limit of 24 applies to graph steps. Tool processing
+also uses steps, so this setting cannot enforce an exact model call budget.
+A failed run leaves history unchanged. Without a returned state the CLI cannot
+reconstruct the failed run's partial usage.
 
 ### Inspect tool definitions and selection
 
@@ -51,7 +124,7 @@ to an entry in `AIMessage.tool_calls` with `name`, `args` (from `input`),
 
 The CLI displays parsed requests and reports `invalid_tool_calls` separately.
 Parsing a request does not validate its arguments against the business rules.
-The CLI stops after inspection. It never dispatches requests, returns records
+The `/tools` command stops after inspection. It never dispatches requests, returns records
 to the model or sends a follow-up call. Direct tool tests exercise the local
 service separately from model selection.
 
@@ -75,7 +148,7 @@ Parsed type: MachineQuery
 }
 ```
 
-The CLI builds three LCEL chains once per session using the same configured model.
+The CLI builds three LCEL chains and one agent once per session using the same configured model.
 Chat uses `prompt | model`. Extraction runs independently with just the question.
 
 ```python
@@ -132,7 +205,7 @@ a Converse request and converts the reply back into an assistant message.
 | `HumanMessage` | One user question | Message with role `user` and content blocks |
 | `AIMessage` | Full reply with content, usage and response metadata | Assistant message and fields from the Converse response |
 
-### Stored history and rendered prompts
+### Normal chat history and rendered prompts
 
 `Conversation` stores completed pairs of human and assistant messages in memory.
 It starts empty. The reusable `ChatPromptTemplate` in [prompts.py](src/nexora_langchain/prompts.py)
@@ -262,7 +335,7 @@ After reset the template still supplies Nexora's instructions, but the name
 is gone.
 
 Blank lines, `/reset`, `/exit`, `/tools-schema` and empty commands skip Bedrock.
-Nonempty `/extract` and `/tools` requests use Bedrock and may incur charges.
+Nonempty `/extract`, `/tools` and `/agent` requests use Bedrock and may incur charges.
 Use `/exit`, Ctrl+C or end-of-input to quit.
 If five consecutive blank lines each arrive in under 100 ms, the CLI exits
 with a diagnostic to prevent a runaway prompt loop.

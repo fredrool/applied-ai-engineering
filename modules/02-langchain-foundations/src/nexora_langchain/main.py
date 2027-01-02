@@ -2,14 +2,16 @@ import json
 import sys
 from time import monotonic, perf_counter
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import Runnable
 from pydantic import ValidationError
 
+from nexora_langchain.agent import run_agent
 from nexora_langchain.config import load_config
 from nexora_langchain.conversation import Conversation
 from nexora_langchain.model import create_model
-from nexora_langchain.prompts import extraction_prompt, prompt, tool_prompt
+from nexora_langchain.prompts import AGENT_SYSTEM_PROMPT, extraction_prompt, prompt, tool_prompt
 from nexora_langchain.schemas import MachineQuery
 from nexora_langchain.tools import MACHINE_TOOLS, input_schema
 
@@ -97,8 +99,11 @@ def run_chat() -> None:
     extraction_chain = extraction_prompt | structured_model
     model_with_tools = model.bind_tools(MACHINE_TOOLS)
     inspection_chain = tool_prompt | model_with_tools
+    agent = create_agent(model=model, tools=MACHINE_TOOLS, system_prompt=AGENT_SYSTEM_PROMPT)
+    agent_history: list[BaseMessage] = []
     conversation = Conversation()
-    print("Nexora Manufacturing | /reset clears history | /exit quits")
+    print("Nexora Manufacturing | /reset clears both histories | /exit quits")
+    print("/agent <question> runs read-only tools on simulated data")
     print("/extract <question> | /tools <question> inspects requests | /tools-schema lists schemas")
 
     input_prompt = "\033[1;96mYou:\033[0m " if sys.stdout.isatty() else "You: "
@@ -118,16 +123,20 @@ def run_chat() -> None:
             return
         if text == "/reset":
             conversation.reset()
+            agent_history.clear()
             print(f"Conversation reset. History messages: {len(conversation)}")
+            print("Agent history cleared.")
             continue
 
         command, *args = text.split(maxsplit=1)
         if command == "/tools-schema":
             print_tool_schemas()
             continue
-        if command in {"/extract", "/tools"}:
+        if command in {"/extract", "/tools", "/agent"}:
             if not args:
                 print(f"Usage: {command} <question>")
+            elif command == "/agent":
+                run_agent(agent, agent_history, args[0])
             elif command == "/tools":
                 inspect_tools(inspection_chain, args[0])
             else:
